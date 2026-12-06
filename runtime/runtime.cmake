@@ -1746,12 +1746,26 @@ function(psxrecomp_add_runtime_target target)
         set(mode_source ${PSXRECOMP_ROOT}/runtime/src/stub_interpreter.c)
     endif()
 
-    add_executable(${target}
-        ${PSXRECOMP_RUNTIME_SOURCES}
-        ${mode_source}
-        ${generated_sources}
-        ${PSXRT_EXTRAS_SOURCES}
-    )
+    if(ANDROID)
+        # SDLActivity loads the game as a shared library and calls SDL_main
+        # (SDL_main.h renames main). One library per game; each game runs in
+        # its own Android process, so the runtime's global state stays
+        # per-game exactly as with separate executables on the desktop.
+        add_library(${target} SHARED
+            ${PSXRECOMP_RUNTIME_SOURCES}
+            ${mode_source}
+            ${generated_sources}
+            ${PSXRT_EXTRAS_SOURCES}
+        )
+        target_link_libraries(${target} PRIVATE android log)
+    else()
+        add_executable(${target}
+            ${PSXRECOMP_RUNTIME_SOURCES}
+            ${mode_source}
+            ${generated_sources}
+            ${PSXRT_EXTRAS_SOURCES}
+        )
+    endif()
     target_link_libraries(${target} PRIVATE chdr-static psx_texture_image_decode mips-recomp-core::core recomp-image-core::core recomp-audio::core recomp-persistence-core::core recomp-input::core retro-runtime::presentation recomp-diagnostics-core::core recomp-mod-core::core)
     if(PSX_MEMORY_CARD_MANAGER)
         target_compile_definitions(${target} PRIVATE PSX_MEMORY_CARD_MANAGER=1)

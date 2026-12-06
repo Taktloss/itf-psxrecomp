@@ -2879,8 +2879,9 @@ static std::filesystem::path find_upward(std::filesystem::path start,
 // identically whether started from its own folder, a shortcut, a shell in some
 // other directory, or a debugger. On Windows GetModuleFileNameW is the
 // authoritative source (independent of argv[0], which can be relative/bare and
-// would otherwise get resolved against cwd by fs::absolute). $APPIMAGE and
-// argv[0] are non-Windows / fallback sources only.
+// would otherwise get resolved against cwd by fs::absolute). On Android the
+// activity-provided PSX_ANDROID_DATA_DIR is. $APPIMAGE and argv[0] are
+// non-Windows / fallback sources only.
 static std::filesystem::path exe_dir_from_argv(const char* argv0) {
     namespace fs = std::filesystem;
     std::error_code ec;
@@ -2892,6 +2893,19 @@ static std::filesystem::path exe_dir_from_argv(const char* argv0) {
         DWORD n = GetModuleFileNameW(NULL, buf, (DWORD)(sizeof(buf) / sizeof(buf[0])));
         if (n > 0 && n < (DWORD)(sizeof(buf) / sizeof(buf[0]))) {
             exe_dir = fs::path(std::wstring(buf, buf + n)).parent_path();
+        }
+    }
+#endif
+#if defined(__ANDROID__)
+    // Android: the game is a shared library inside the APK; argv[0] names the
+    // zygote process, not a folder. The hosting activity sets
+    // PSX_ANDROID_DATA_DIR to the game's writable folder (app-private storage)
+    // before loading the library; without it, the app's internal storage.
+    if (exe_dir.empty()) {
+        if (const char* dir = std::getenv("PSX_ANDROID_DATA_DIR"); dir && dir[0]) {
+            exe_dir = fs::path(dir);
+        } else if (const char* internal = SDL_GetAndroidInternalStoragePath()) {
+            exe_dir = fs::path(internal);
         }
     }
 #endif
@@ -19475,7 +19489,58 @@ static const PsxRuntimeMenuHost kRuntimeMenuHost = {
     nullptr, runtime_menu_setting_get, runtime_menu_setting_set, runtime_menu_setting_enabled,
 };
 
+#if defined(__ANDROID__)
+#include <android/log.h>
+#include <pthread.h>
+#include <unistd.h>
+/* Android discards a native app's stdout/stderr. Forward both to logcat
+ * (tag "psxrecomp") so the runtime's console output stays visible there. */
+static void* psx_android_log_pump(void* arg) {
+    const int fd = (int)(intptr_t)arg;
+    char buf[1024];
+    size_t used = 0;
+    for (;;) {
+        const ssize_t n = read(fd, buf + used, sizeof buf - 1 - used);
+        if (n <= 0) break;
+        used += (size_t)n;
+        size_t start = 0;
+        for (size_t i = 0; i < used; i++) {
+            if (buf[i] != '\n') continue;
+            buf[i] = 0;
+            __android_log_write(ANDROID_LOG_INFO, "psxrecomp", buf + start);
+            start = i + 1;
+        }
+        if (start == 0 && used == sizeof buf - 1) {   /* overlong line */
+            buf[used] = 0;
+            __android_log_write(ANDROID_LOG_INFO, "psxrecomp", buf);
+            used = 0;
+        } else if (start > 0) {
+            memmove(buf, buf + start, used - start);
+            used -= start;
+        }
+    }
+    return nullptr;
+}
+static void psx_android_forward_stdio(void) {
+    static bool started = false;
+    int fds[2];
+    if (started || pipe(fds) != 0) return;
+    started = true;
+    setvbuf(stdout, nullptr, _IOLBF, 0);
+    setvbuf(stderr, nullptr, _IOLBF, 0);
+    dup2(fds[1], STDOUT_FILENO);
+    dup2(fds[1], STDERR_FILENO);
+    close(fds[1]);
+    pthread_t t;
+    if (pthread_create(&t, nullptr, psx_android_log_pump, (void*)(intptr_t)fds[0]) == 0)
+        pthread_detach(t);
+}
+#endif
+
 int main(int argc, char** argv) {
+#if defined(__ANDROID__)
+    psx_android_forward_stdio();
+#endif
     psx_disc_warning_set("");
     g_main_argc = argc;
     g_main_argv = argv;

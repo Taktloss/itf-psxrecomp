@@ -111,6 +111,11 @@
 #else
 #include <SDL_opengl.h>
 #endif
+#if defined(__ANDROID__)
+/* GLES (Android) has only the float variant; the core library exports it. */
+extern void glClearDepthf(GLfloat d);
+#define glClearDepth(d) glClearDepthf((GLfloat)(d))
+#endif
 #include <limits.h>
 #include <math.h>
 #include <stddef.h>
@@ -8652,6 +8657,28 @@ uint32_t gl_renderer_stereo_capture_records(GLRenderStereoCapture *out, uint32_t
     memcpy(out, s_stereo_captures, count * sizeof *out);
     return count;
 }
+#if defined(__ANDROID__)
+/* GLES has no glGetTexImage: read the texture through a temporary FBO.
+ * glReadPixels on GLES guarantees RGBA/UNSIGNED_BYTE; repack to RGB. Row
+ * order matches glGetTexImage (texture origin first). */
+static void stereo_read_rgb(GLuint tex, int w, int h, uint8_t *rgb) {
+    GLint prev = 0;
+    GLuint fb = 0;
+    uint8_t *rgba = (uint8_t *)malloc((size_t)w * h * 4u);
+    if (!rgba) { memset(rgb, 0, (size_t)w * h * 3u); return; }
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev);
+    p_glGenFramebuffers(1, &fb);
+    p_glBindFramebuffer(GL_FRAMEBUFFER, fb);
+    p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    for (size_t i = 0, n = (size_t)w * h; i < n; i++)
+        memcpy(rgb + i * 3u, rgba + i * 4u, 3u);
+    p_glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev);
+    p_glDeleteFramebuffers(1, &fb);
+    free(rgba);
+}
+#endif
 static void stereo_dump(const StereoPair *p) {
     int w = p->tw[0], h = p->th[0];
     size_t n = (size_t)w * h * 3u;
@@ -8661,8 +8688,12 @@ static void stereo_dump(const StereoPair *p) {
     if (!rgb || !sbs) { free(rgb); free(sbs); return; }
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     for (int eye = 0; eye < 2; eye++) {
+#if defined(__ANDROID__)
+        stereo_read_rgb(p->tex[eye], w, h, rgb + eye * n);
+#else
         glBindTexture(GL_TEXTURE_2D, p->tex[eye]);
         glGetTexImage(GL_TEXTURE_2D, 0, GL_RGB, GL_UNSIGNED_BYTE, rgb + eye * n);
+#endif
         snprintf(path, sizeof path, "%s/p%06llu_%s.png", s_stereo_dump_dir,
                  (unsigned long long)p->id, eye ? "right" : "left");
         f = fopen(path, "wb");
