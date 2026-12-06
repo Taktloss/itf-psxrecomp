@@ -111,10 +111,42 @@
 #else
 #include <SDL_opengl.h>
 #endif
+/* ---- OpenGL ES 3 -----------------------------------------------------------
+ * The renderer is written against desktop GL 3.3 core. On an OpenGL ES 3.0+
+ * context (Android always; desktop with PSX_GL_ES=1, to test this path
+ * against the desktop references) the differences are bridged in this file:
+ * the shader prelude (compile_shader), readback and upload formats ES lacks
+ * (psxgl_read_pixels / psxgl_tex_image_2d), sRGB framebuffer toggles (no-op,
+ * ES has no GL_FRAMEBUFFER_SRGB), desktop-only queries and buffer mapping
+ * (disabled), and dual-source blending, which ES only has as
+ * GL_EXT_blend_func_extended. Without it textured batches take the LLE
+ * grouping (gl_batch_policy.h): the same pixels in more passes. */
+#include <stdlib.h>
+static int s_gles = 0;            /* the current context is OpenGL ES */
+static int s_gl_dual_src = 1;     /* dual-source blending usable */
+static int s_gl_noperspective = 1;/* GLSL noperspective usable */
+
+int gl_renderer_want_es(void) {
 #if defined(__ANDROID__)
-/* GLES (Android) has only the float variant; the core library exports it. */
+    return 1;
+#else
+    const char *e = getenv("PSX_GL_ES");
+    return e && *e && *e != '0';
+#endif
+}
+
+#if defined(__ANDROID__)
+/* GLES has only the float variant; the core library exports it. */
 extern void glClearDepthf(GLfloat d);
 #define glClearDepth(d) glClearDepthf((GLfloat)(d))
+#else
+typedef void (APIENTRY *PFN_psxgl_ClearDepthf)(GLfloat);
+static PFN_psxgl_ClearDepthf p_glClearDepthf;
+static void psxgl_clear_depth(double d) {
+    if (s_gles && p_glClearDepthf) p_glClearDepthf((GLfloat)d);
+    else (glClearDepth)(d);
+}
+#define glClearDepth(d) psxgl_clear_depth(d)
 #endif
 #include <limits.h>
 #include <math.h>
@@ -145,17 +177,22 @@ static signed char *glcap_slot(GLenum cap) {
     if (!s_glcap_on) return NULL;
     return cap == GL_BLEND ? &s_glcap_blend : cap == GL_STENCIL_TEST ? &s_glcap_stencil : NULL;
 }
+/* GL_FRAMEBUFFER_SRGB does not exist on ES: never enabled, toggles no-op. */
+#define PSXGL_FRAMEBUFFER_SRGB 0x8DB9
 static inline void glcap_enable(GLenum cap) {
+    if (s_gles && cap == PSXGL_FRAMEBUFFER_SRGB) return;
     signed char *c = glcap_slot(cap);
     glEnable(cap);
     if (c) *c = 1;
 }
 static inline void glcap_disable(GLenum cap) {
+    if (s_gles && cap == PSXGL_FRAMEBUFFER_SRGB) return;
     signed char *c = glcap_slot(cap);
     glDisable(cap);
     if (c) *c = 0;
 }
 static inline GLboolean glcap_is_enabled(GLenum cap) {
+    if (s_gles && cap == PSXGL_FRAMEBUFFER_SRGB) return GL_FALSE;
     signed char *c = glcap_slot(cap);
     if (!c) return glIsEnabled(cap);
     if (*c < 0) *c = glIsEnabled(cap) ? 1 : 0;
@@ -198,6 +235,124 @@ static inline void glcap_forget(void) { s_glcap_blend = s_glcap_stencil = -1; }
 #define PSXGL_CONSTANT_ALPHA        0x8003
 #define PSXGL_UNPACK_ROW_LENGTH     0x0CF2
 #define PSXGL_PACK_ROW_LENGTH       0x0D02
+#define PSXGL_RGBA_INTEGER          0x8D99
+#define PSXGL_PIXEL_PACK_BUFFER_BINDING   0x88ED
+#define PSXGL_PIXEL_UNPACK_BUFFER_BINDING 0x88EF
+
+/* ES readback: glReadPixels guarantees only RGBA/UNSIGNED_BYTE (normalized
+ * targets) and RGBA_INTEGER/UNSIGNED_INT (unsigned integer targets). Other
+ * requests are read in the guaranteed format and repacked into the layout
+ * the caller asked for, honouring its pack row length, skips and alignment.
+ * Desktop GL takes the call unchanged. */
+static void psxgl_read_pixels(GLint x, GLint y, GLsizei w, GLsizei h,
+                              GLenum fmt, GLenum type, void *out) {
+    GLenum rf, rt;
+    int in_bpp, out_bpp;
+    if (!s_gles || w <= 0 || h <= 0 || (fmt == GL_RGBA && type == GL_UNSIGNED_BYTE)) {
+        glReadPixels(x, y, w, h, fmt, type, out);
+        return;
+    }
+    if ((fmt == GL_BGRA || fmt == GL_RGB) && type == GL_UNSIGNED_BYTE) {
+        rf = GL_RGBA; rt = GL_UNSIGNED_BYTE; in_bpp = 4; out_bpp = fmt == GL_RGB ? 3 : 4;
+    } else if (fmt == PSXGL_RED_INTEGER && type == GL_UNSIGNED_SHORT) {
+        rf = PSXGL_RGBA_INTEGER; rt = GL_UNSIGNED_INT; in_bpp = 16; out_bpp = 2;
+    } else {
+        glReadPixels(x, y, w, h, fmt, type, out);
+        return;
+    }
+    GLint pbo = 0;
+    glGetIntegerv(PSXGL_PIXEL_PACK_BUFFER_BINDING, &pbo);
+    if (pbo) {   /* no CPU repack into a pack buffer; callers avoid this on ES */
+        glReadPixels(x, y, w, h, fmt, type, out);
+        return;
+    }
+    uint8_t *tmp = (uint8_t *)malloc((size_t)w * (size_t)h * (size_t)in_bpp);
+    if (!tmp) return;
+    GLint row_len = 0, align = 4, skip_px = 0, skip_rows = 0;
+    glGetIntegerv(GL_PACK_ROW_LENGTH, &row_len);
+    glGetIntegerv(GL_PACK_ALIGNMENT, &align);
+    glGetIntegerv(GL_PACK_SKIP_PIXELS, &skip_px);
+    glGetIntegerv(GL_PACK_SKIP_ROWS, &skip_rows);
+    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+    glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
+    glPixelStorei(GL_PACK_SKIP_ROWS, 0);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glReadPixels(x, y, w, h, rf, rt, tmp);
+    glPixelStorei(GL_PACK_ROW_LENGTH, row_len);
+    glPixelStorei(GL_PACK_SKIP_PIXELS, skip_px);
+    glPixelStorei(GL_PACK_SKIP_ROWS, skip_rows);
+    glPixelStorei(GL_PACK_ALIGNMENT, align);
+    if (align < 1) align = 1;
+    const size_t row_px = row_len > 0 ? (size_t)row_len : (size_t)w;
+    const size_t stride = (row_px * (size_t)out_bpp + (size_t)align - 1) / (size_t)align * (size_t)align;
+    uint8_t *base = (uint8_t *)out + (size_t)skip_rows * stride + (size_t)skip_px * (size_t)out_bpp;
+    for (GLsizei r = 0; r < h; r++) {
+        const uint8_t *s = tmp + (size_t)r * (size_t)w * (size_t)in_bpp;
+        uint8_t *d = base + (size_t)r * stride;
+        if (fmt == GL_BGRA) {
+            for (GLsizei i = 0; i < w; i++, s += 4, d += 4) {
+                d[0] = s[2]; d[1] = s[1]; d[2] = s[0]; d[3] = s[3];
+            }
+        } else if (fmt == GL_RGB) {
+            for (GLsizei i = 0; i < w; i++, s += 4, d += 3) {
+                d[0] = s[0]; d[1] = s[1]; d[2] = s[2];
+            }
+        } else {
+            for (GLsizei i = 0; i < w; i++, s += 16, d += 2) {
+                uint32_t v; memcpy(&v, s, 4);
+                uint16_t o = (uint16_t)v; memcpy(d, &o, 2);
+            }
+        }
+    }
+    free(tmp);
+}
+#define glReadPixels psxgl_read_pixels
+
+/* ES uploads: BGRA is only an extension. Swizzle to tightly packed RGBA,
+ * honouring the caller's unpack row length and skips; desktop unchanged. */
+static void psxgl_tex_upload(int sub, GLenum target, GLint level, GLint internal,
+                             GLint xoff, GLint yoff, GLsizei w, GLsizei h,
+                             GLenum fmt, GLenum type, const void *px) {
+    GLint ubo = 0;
+    if (s_gles && fmt == GL_BGRA) glGetIntegerv(PSXGL_PIXEL_UNPACK_BUFFER_BINDING, &ubo);
+    if (!s_gles || fmt != GL_BGRA || ubo) {
+        if (sub) glTexSubImage2D(target, level, xoff, yoff, w, h, fmt, type, px);
+        else glTexImage2D(target, level, internal, w, h, 0, fmt, type, px);
+        return;
+    }
+    if (internal == GL_BGRA) internal = GL_RGBA;
+    if (!px || w <= 0 || h <= 0) {
+        if (sub) glTexSubImage2D(target, level, xoff, yoff, w, h, GL_RGBA, type, px);
+        else glTexImage2D(target, level, internal, w, h, 0, GL_RGBA, type, px);
+        return;
+    }
+    GLint row_len = 0, skip_px = 0, skip_rows = 0;
+    glGetIntegerv(GL_UNPACK_ROW_LENGTH, &row_len);
+    glGetIntegerv(GL_UNPACK_SKIP_PIXELS, &skip_px);
+    glGetIntegerv(GL_UNPACK_SKIP_ROWS, &skip_rows);
+    const size_t row_px = row_len > 0 ? (size_t)row_len : (size_t)w;
+    uint8_t *tmp = (uint8_t *)malloc((size_t)w * (size_t)h * 4u);
+    if (!tmp) return;
+    const uint8_t *src = (const uint8_t *)px + ((size_t)skip_rows * row_px + (size_t)skip_px) * 4u;
+    for (GLsizei r = 0; r < h; r++) {
+        const uint8_t *s = src + (size_t)r * row_px * 4u;
+        uint8_t *d = tmp + (size_t)r * (size_t)w * 4u;
+        for (GLsizei i = 0; i < w; i++, s += 4, d += 4) {
+            d[0] = s[2]; d[1] = s[1]; d[2] = s[0]; d[3] = s[3];
+        }
+    }
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+    glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+    if (sub) glTexSubImage2D(target, level, xoff, yoff, w, h, GL_RGBA, type, tmp);
+    else glTexImage2D(target, level, internal, w, h, 0, GL_RGBA, type, tmp);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, row_len);
+    glPixelStorei(GL_UNPACK_SKIP_PIXELS, skip_px);
+    glPixelStorei(GL_UNPACK_SKIP_ROWS, skip_rows);
+    free(tmp);
+}
+#define glTexImage2D(t, l, i, w, h, b, f, ty, p) psxgl_tex_upload(0, t, l, (GLint)(i), 0, 0, w, h, f, ty, p)
+#define glTexSubImage2D(t, l, x, y, w, h, f, ty, p) psxgl_tex_upload(1, t, l, 0, x, y, w, h, f, ty, p)
 #define PSXGL_SRC1_ALPHA            0x8589
 
 #ifndef APIENTRY
@@ -382,6 +537,36 @@ static void APIENTRY gl_bind_fb_redirect(GLenum target, GLuint fb) {
     p_glBindFramebuffer_raw(target, fb);
 }
 
+/* Test-compile a vertex and fragment shader using noperspective under the
+ * NV extension (ES only; needs the shader entry points loaded). */
+static int gles_probe_shader(GLenum type, const char *src) {
+    if (!p_glCreateShader || !p_glShaderSource || !p_glCompileShader ||
+        !p_glGetShaderiv || !p_glDeleteShader) return 0;
+    GLuint sh = p_glCreateShader(type);
+    if (!sh) return 0;
+    p_glShaderSource(sh, 1, &src, NULL);
+    p_glCompileShader(sh);
+    GLint ok = 0; p_glGetShaderiv(sh, PSXGL_COMPILE_STATUS, &ok);
+    p_glDeleteShader(sh);
+    return ok != 0;
+}
+static int gles_noperspective_compiles(void) {
+    static const char *vs =
+        "#version 300 es\n"
+        "#extension GL_NV_shader_noperspective_interpolation : require\n"
+        "precision highp float;\n"
+        "in vec2 a_pos; noperspective out vec2 v_uv;\n"
+        "void main(){ v_uv=a_pos; gl_Position=vec4(a_pos,0.0,1.0); }\n";
+    static const char *fs =
+        "#version 300 es\n"
+        "#extension GL_NV_shader_noperspective_interpolation : require\n"
+        "precision highp float;\n"
+        "noperspective in vec2 v_uv; out vec4 frag;\n"
+        "void main(){ frag=vec4(v_uv,0.0,1.0); }\n";
+    return gles_probe_shader(PSXGL_VERTEX_SHADER, vs) &&
+           gles_probe_shader(PSXGL_FRAGMENT_SHADER, fs);
+}
+
 static int load_modern_gl(void) {
     int ok = 1;
 #define LOAD(p, n) do { p = (void *)SDL_GL_GetProcAddress(n); if (!p) ok = 0; } while (0)
@@ -407,7 +592,36 @@ static int load_modern_gl(void) {
     LOAD(p_glBindBuffer, "glBindBuffer");        LOAD(p_glBufferData, "glBufferData");
     LOAD(p_glVertexAttribPointer, "glVertexAttribPointer");
     LOAD(p_glEnableVertexAttribArray, "glEnableVertexAttribArray");
-    LOAD(p_glBindFragDataLocationIndexed, "glBindFragDataLocationIndexed");
+    if (!s_gles) {
+        LOAD(p_glBindFragDataLocationIndexed, "glBindFragDataLocationIndexed");
+        s_gl_dual_src = 1;
+        s_gl_noperspective = 1;
+    } else {
+        /* Optional on ES: without it the textured path uses LLE grouping.
+         * PSX_GL_NO_DUAL_SOURCE=1 forces that fallback for testing. */
+        const char *nd = getenv("PSX_GL_NO_DUAL_SOURCE");
+        p_glBindFragDataLocationIndexed = NULL;
+        if (!(nd && *nd && *nd != '0') &&
+            SDL_GL_ExtensionSupported("GL_EXT_blend_func_extended"))
+            p_glBindFragDataLocationIndexed =
+                (void *)SDL_GL_GetProcAddress("glBindFragDataLocationIndexedEXT");
+        s_gl_dual_src = p_glBindFragDataLocationIndexed != NULL;
+        /* PSX_GL_NO_NOPERSPECTIVE=1 forces the fallback for testing. */
+        const char *nn = getenv("PSX_GL_NO_NOPERSPECTIVE");
+        s_gl_noperspective = !(nn && *nn && *nn != '0') &&
+            SDL_GL_ExtensionSupported("GL_NV_shader_noperspective_interpolation") ? 1 : 0;
+        /* Some drivers advertise the extension but reject the qualifier
+         * (Adreno 650, V@0502.0: "'noperspective' : Reserved word"). Trust a
+         * test compile, not the extension string. */
+        if (s_gl_noperspective && !gles_noperspective_compiles()) {
+            s_gl_noperspective = 0;
+            fprintf(stdout, "psxrecomp: OpenGL ES: GL_NV_shader_noperspective_interpolation "
+                            "advertised but not compilable; using fallback\n");
+        }
+        fprintf(stdout, "psxrecomp: OpenGL ES: dual-source blending %s, noperspective %s\n",
+                s_gl_dual_src ? "yes" : "no (LLE textured batching)",
+                s_gl_noperspective ? "yes" : "no (perspective-correct varyings)");
+    }
     LOAD(p_glGenFramebuffers, "glGenFramebuffers"); LOAD(p_glBindFramebuffer, "glBindFramebuffer");
     LOAD(p_glDeleteFramebuffers, "glDeleteFramebuffers");
     LOAD(p_glFramebufferTexture2D, "glFramebufferTexture2D");
@@ -436,6 +650,23 @@ static int load_modern_gl(void) {
     p_glFenceSync           = (void *)SDL_GL_GetProcAddress("glFenceSync");
     p_glWaitSync            = (void *)SDL_GL_GetProcAddress("glWaitSync");
     p_glDeleteSync          = (void *)SDL_GL_GetProcAddress("glDeleteSync");
+#if !defined(__ANDROID__)
+    p_glClearDepthf         = (void *)SDL_GL_GetProcAddress("glClearDepthf");
+#endif
+    if (s_gles) {
+        /* ES lacks glMapBuffer (debug image ring), timestamp queries and
+         * 64-bit query results (gl_perf); eglGetProcAddress may still hand
+         * out stubs for them, so switch those features off explicitly. */
+        p_glMapBuffer = NULL;
+        p_glUnmapBuffer = NULL;
+        p_glQueryCounter = NULL;
+        p_glGetQueryObjectui64v = NULL;
+        p_glGenQueries = NULL;
+        p_glDeleteQueries = NULL;
+        p_glBeginQuery = NULL;
+        p_glEndQuery = NULL;
+        p_glGetQueryObjectiv = NULL;
+    }
     if (p_glBindFramebuffer && p_glBindFramebuffer != gl_bind_fb_redirect) {
         p_glBindFramebuffer_raw = p_glBindFramebuffer;
         p_glBindFramebuffer = gl_bind_fb_redirect;
@@ -2331,9 +2562,66 @@ static GLuint compile_shader(GLenum type, const char *src) {
     GLuint s = p_glCreateShader(type);
     p_glShaderSource(s, 1, &src, NULL);
     p_glCompileShader(s);
+/* Rewrite a GLSL 330 source for OpenGL ES 3.00: own #version line, explicit
+ * precisions (ES fragment shaders have no default float precision and
+ * integer samplers none at all), noperspective only where the NV extension
+ * provides it (else dropped: identical while gl_Position.w == 1, i.e.
+ * everywhere except PGXP perspective vertices), and the dual-source output
+ * either bound through GL_EXT_blend_func_extended or kept as an ordinary
+ * second output at location 1. Returns a malloc'd string. */
+static void gles_append(char **buf, size_t *len, size_t *cap, const char *s, size_t n) {
+    if (*len + n + 1 > *cap) {
+        size_t nc = (*cap ? *cap : 1024);
+        while (*len + n + 1 > nc) nc *= 2;
+        char *nb = (char *)realloc(*buf, nc);
+        if (!nb) return;
+        *buf = nb; *cap = nc;
+    }
+    memcpy(*buf + *len, s, n);
+    *len += n;
+    (*buf)[*len] = 0;
+}
+static char *gles_shader_source(GLenum type, const char *src) {
+    const char *body = src;
+    if (strncmp(src, "#version", 8) == 0) {
+        const char *nl = strchr(src, '\n');
+        body = nl ? nl + 1 : src + strlen(src);
+    }
+    const int dual_out = type == PSXGL_FRAGMENT_SHADER && strstr(body, "out vec4 blend_factor") != NULL;
+    char *buf = NULL; size_t len = 0, cap = 0;
+#define GLES_ADD(str) gles_append(&buf, &len, &cap, (str), strlen(str))
+    GLES_ADD("#version 300 es\n");
+    if (s_gl_noperspective) GLES_ADD("#extension GL_NV_shader_noperspective_interpolation : require\n");
+    if (dual_out && s_gl_dual_src) GLES_ADD("#extension GL_EXT_blend_func_extended : require\n");
+    GLES_ADD("precision highp float;\nprecision highp int;\n"
+             "precision highp sampler2D;\nprecision highp usampler2D;\n"
+             "precision highp isampler2D;\n");
+    /* Body, with token rewrites. */
+    const char *p = body;
+    while (*p) {
+        if (!s_gl_noperspective && strncmp(p, "noperspective ", 14) == 0) { p += 14; continue; }
+        /* Without dual-source: two plain outputs at locations 0 and 1. No
+         * draw buffer sits at 1, so the factor is discarded. (Demoting it to
+         * a global variable instead gave different pixels on Mesa ES.) */
+        if (dual_out && !s_gl_dual_src && strncmp(p, "out vec4 blend_factor", 21) == 0) {
+            GLES_ADD("layout(location=1) out vec4 blend_factor"); p += 21; continue;
+        }
+        if (dual_out && !s_gl_dual_src && strncmp(p, "out vec4 frag;", 14) == 0) {
+            GLES_ADD("layout(location=0) out vec4 frag;"); p += 14; continue;
+        }
+        gles_append(&buf, &len, &cap, p, 1);
+        p++;
+    }
+#undef GLES_ADD
+    return buf;
+}
+
     GLint ok = 0; p_glGetShaderiv(s, PSXGL_COMPILE_STATUS, &ok);
     if (!ok) { char log[1024]; log[0]=0; p_glGetShaderInfoLog(s, sizeof log, NULL, log);
+    char *es_src = s_gles ? gles_shader_source(type, src) : NULL;
+    if (es_src) src = es_src;
         fprintf(stdout, "psxrecomp: GL shader compile failed: %s\n", log);
+    free(es_src);
         p_glDeleteShader(s); return 0; }
     return s;
 }
@@ -2342,7 +2630,7 @@ static GLuint build_program_ex(const char *vs, const char *fs, int dual_source) 
     if (!v || !f) return 0;
     GLuint p = p_glCreateProgram();
     p_glAttachShader(p, v); p_glAttachShader(p, f);
-    if (dual_source) {
+    if (dual_source && s_gl_dual_src) {
         p_glBindFragDataLocationIndexed(p, 0, 0, "frag");
         p_glBindFragDataLocationIndexed(p, 0, 1, "blend_factor");
     }
@@ -5009,8 +5297,13 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
         /* Batch key and isolation come from the build's tier
          * (gl_batch_policy.h): LLE draws every semi prim alone; HLE keeps
          * painter-ordered opaque + modes 0/1/3 runs in one dual-source draw. */
-        const GlBatchClass batch_class = gl_batch_classify(semi, s_mask_check,
-            mod_texture_bank_batchable(s_selected_bank_tex != 0, s_mask_check, semi));
+        const int bank_batch =
+            mod_texture_bank_batchable(s_selected_bank_tex != 0, s_mask_check, semi);
+        /* Without dual-source blending (some ES drivers) the HLE single-pass
+         * key 4 cannot be drawn; the LLE tier yields the same pixels. */
+        const GlBatchClass batch_class = s_gl_dual_src
+            ? gl_batch_classify(semi, s_mask_check, bank_batch)
+            : gl_batch_policy_lle(semi, s_mask_check, bank_batch);
         const int batch_semi = batch_class.key;
         const int isolate = batch_class.isolate;
         const int tdmode = pgxp_tri_depth_mode(semi);
@@ -6669,6 +6962,7 @@ int gl_renderer_init_context(SDL_Window *win) {
             s_present_uSharpScale =
                 p_glGetUniformLocation(s_present_prog, "u_sharp_scale");
             s_present_uSharp =
+    s_gles = (ver && strncmp(ver, "OpenGL ES", 9) == 0) ? 1 : 0;
                 p_glGetUniformLocation(s_present_prog, "u_sharp");
             s_present_uGamma =
                 p_glGetUniformLocation(s_present_prog, "u_gamma");
@@ -8666,15 +8960,15 @@ static void stereo_read_rgb(GLuint tex, int w, int h, uint8_t *rgb) {
     GLuint fb = 0;
     uint8_t *rgba = (uint8_t *)malloc((size_t)w * h * 4u);
     if (!rgba) { memset(rgb, 0, (size_t)w * h * 3u); return; }
-    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev);
+    glGetIntegerv(0x8CA6 /* FRAMEBUFFER_BINDING */, &prev);
     p_glGenFramebuffers(1, &fb);
-    p_glBindFramebuffer(GL_FRAMEBUFFER, fb);
-    p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, fb);
+    p_glFramebufferTexture2D(PSXGL_FRAMEBUFFER, PSXGL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
     glPixelStorei(GL_PACK_ALIGNMENT, 4);
     glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
     for (size_t i = 0, n = (size_t)w * h; i < n; i++)
         memcpy(rgb + i * 3u, rgba + i * 4u, 3u);
-    p_glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev);
+    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, (GLuint)prev);
     p_glDeleteFramebuffers(1, &fb);
     free(rgba);
 }
@@ -8688,12 +8982,14 @@ static void stereo_dump(const StereoPair *p) {
     if (!rgb || !sbs) { free(rgb); free(sbs); return; }
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     for (int eye = 0; eye < 2; eye++) {
-#if defined(__ANDROID__)
         stereo_read_rgb(p->tex[eye], w, h, rgb + eye * n);
 #else
-        glBindTexture(GL_TEXTURE_2D, p->tex[eye]);
-        glGetTexImage(GL_TEXTURE_2D, 0, GL_RGB, GL_UNSIGNED_BYTE, rgb + eye * n);
-#endif
+        if (s_gles) {
+            stereo_read_rgb(p->tex[eye], w, h, rgb + eye * n);
+        } else {
+            glBindTexture(GL_TEXTURE_2D, p->tex[eye]);
+            glGetTexImage(GL_TEXTURE_2D, 0, GL_RGB, GL_UNSIGNED_BYTE, rgb + eye * n);
+        }
         snprintf(path, sizeof path, "%s/p%06llu_%s.png", s_stereo_dump_dir,
                  (unsigned long long)p->id, eye ? "right" : "left");
         f = fopen(path, "wb");

@@ -20,6 +20,9 @@ extern "C" {
 /* Create the GL context on a window made with SDL_WINDOW_OPENGL.
  * Returns 1 on success, 0 to fall back to the SDL_Renderer present path. */
 int  gl_renderer_init_context(struct SDL_Window *win);
+/* 1 when the GL context should be OpenGL ES 3 instead of desktop GL 3.3
+ * core: always on Android, on desktop with PSX_GL_ES=1 (testing). */
+int  gl_renderer_want_es(void);
 /* Select a retained immutable bank for the next textured submission; zero
  * selects live VRAM. Emulation/GL owning thread only. Returns 0 if unavailable. */
 int gl_renderer_select_texture_bank(uint16_t id);
