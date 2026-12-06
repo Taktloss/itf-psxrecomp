@@ -9328,6 +9328,9 @@ static void runtime_menu_host_loop(void) {
     int held[6];
     for (int i = 0; i < 6; ++i) held[i] = p1_host_button_down(nullptr, buttons[i]);
     int chord_was = runtime_menu_chord_down();
+#if defined(PSX_SDL3)
+    SDL_FingerID menu_finger = 0;   /* the finger that drives the menu */
+#endif
     while (psx_runtime_menu_is_open()) {
 #ifndef PSX_NO_DEBUG_TOOLS
         debug_server_poll();
@@ -9361,6 +9364,29 @@ static void runtime_menu_host_loop(void) {
                 else if (key == SDLK_RIGHT) psx_runtime_menu_input(PSX_MENU_RIGHT, repeat);
                 else if (key == SDLK_RETURN || key == SDLK_SPACE) psx_runtime_menu_input(PSX_MENU_ACCEPT, repeat);
             }
+#if defined(PSX_SDL3)
+            /* Touch and mouse: tap a section, row, -/+ or footer button. */
+            else if (ev.type == SDL_EVENT_FINGER_DOWN) {
+                if (!menu_finger) {
+                    menu_finger = ev.tfinger.fingerID;
+                    psx_runtime_menu_pointer(ev.tfinger.x, ev.tfinger.y, 1);
+                }
+            } else if (ev.type == SDL_EVENT_FINGER_UP || ev.type == SDL_EVENT_FINGER_CANCELED) {
+                if (ev.tfinger.fingerID == menu_finger) {
+                    menu_finger = 0;
+                    psx_runtime_menu_pointer(ev.tfinger.x, ev.tfinger.y,
+                                             ev.type == SDL_EVENT_FINGER_UP ? 0 : -1);
+                }
+            } else if ((ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN || ev.type == SDL_EVENT_MOUSE_BUTTON_UP) &&
+                       ev.button.button == SDL_BUTTON_LEFT && ev.button.which != SDL_TOUCH_MOUSEID &&
+                       sdl_window && ev.button.windowID == SDL_GetWindowID(sdl_window)) {
+                int w = 0, h = 0;
+                SDL_GetWindowSize(sdl_window, &w, &h);
+                if (w > 0 && h > 0)
+                    psx_runtime_menu_pointer(ev.button.x / (float)w, ev.button.y / (float)h,
+                                             ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN ? 1 : 0);
+            }
+#endif
         }
         const int chord = runtime_menu_chord_down();
         if (chord && !chord_was) psx_runtime_menu_close();

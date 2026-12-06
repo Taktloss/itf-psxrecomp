@@ -16,6 +16,10 @@ int psx_runtime_menu_selected_disc(void);
 int psx_runtime_menu_select_disc(int disc);
 int psx_runtime_menu_insert(void);
 int psx_runtime_menu_overlay_image(const uint32_t **pixels, int *w, int *h);
+/* Pointer (touch or mouse) on the menu image, x and y as 0..1 of the window
+ * the image is stretched over. pressed: 1 press, 0 release, -1 cancel. A
+ * control acts when press and release hit it. Non-zero: the menu took it. */
+int psx_runtime_menu_pointer(float x, float y, int pressed);
 struct RecompRuntimeUi;
 struct RecompRuntimeUi *psx_runtime_menu_model(void);
 /* The framebuffer menu is available only while no provider is attached. */

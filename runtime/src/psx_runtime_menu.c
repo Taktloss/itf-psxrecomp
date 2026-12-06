@@ -124,6 +124,10 @@ void psx_runtime_menu_init(void) {
     config.callbacks.set_value = set_value;
     config.callbacks.run_action = action;
     config.callbacks.is_enabled = enabled;
+#if defined(__ANDROID__)
+    /* Touch screens: taller rows, -/+ buttons and a Back/Up/Down/Close bar. */
+    config.presentation_flags = RECOMP_RUNTIME_UI_PRESENTATION_TOUCH_FRIENDLY;
+#endif
     s_ui = recomp_runtime_ui_create(&config);
 }
 int psx_runtime_menu_open(void) {
@@ -142,6 +146,13 @@ int psx_runtime_menu_is_open(void) { return recomp_runtime_ui_is_open(s_ui); }
 void psx_runtime_menu_input(int input, int repeat) {
     if (input >= PSX_MENU_TOGGLE && input <= PSX_MENU_ACCEPT)
         recomp_runtime_ui_handle_input(s_ui, (RecompRuntimeUiInput)input, 1, repeat);
+}
+int psx_runtime_menu_pointer(float x, float y, int pressed) {
+    if (!psx_runtime_menu_is_open()) return 0;
+    /* Same frame as psx_runtime_menu_overlay_image, which the presenter
+     * stretches over the whole window. */
+    return recomp_runtime_ui_handle_pointer(s_ui, 640, 480, (int)(x * 640.0f),
+                                            (int)(y * 480.0f), pressed);
 }
 int psx_runtime_menu_selected_disc(void) { return s_disc; }
 RecompRuntimeUi *psx_runtime_menu_model(void) { return s_ui; }
@@ -164,6 +175,7 @@ int psx_runtime_menu_open(void) { return 0; }
 void psx_runtime_menu_close(void) {}
 int psx_runtime_menu_is_open(void) { return 0; }
 void psx_runtime_menu_input(int input, int repeat) { (void)input; (void)repeat; }
+int psx_runtime_menu_pointer(float x, float y, int pressed) { (void)x; (void)y; (void)pressed; return 0; }
 int psx_runtime_menu_selected_disc(void) { return 0; }
 int psx_runtime_menu_select_disc(int disc) { (void)disc; return 0; }
 int psx_runtime_menu_insert(void) { return 0; }
