@@ -2043,7 +2043,11 @@ static const char *PRESENT_FS =
     "uniform int u_dither;\n" \
     "uniform int u_accurate;  /* [video] accurate_blending: VRAM in the k*8/255 basis */\n" \
     "vec3 psx_dither(vec3 c, vec2 npos, int eligible){\n" \
-    "  if (u_dither == 0 || eligible == 0) return c;\n" \
+    "  if (u_dither == 0) return c;\n" \
+    "  /* u_accurate >= 2: PSX_GL_QUANTIZE_UNDITHERED, see accurate_uniform(). */\n" \
+    "  if (eligible == 0) return u_accurate < 2 ? c\n" \
+    "      : u_accurate == 2 ? clamp(floor((c * 255.0 + 0.03125) / 8.0), 0.0, 31.0) * (8.0 / 255.0)\n" \
+    "      : floor(c * 255.0 + (u_accurate == 3 ? 0.515625 : 0.484375)) / 255.0;\n" \
     "  ivec2 p = (u_dither == 2 ? ivec2(gl_FragCoord.xy) : ivec2(floor(npos))) & 3;\n" \
     "  const float m[16] = float[16](-4.0,0.0,-3.0,1.0, 2.0,-2.0,3.0,-1.0,\n" \
     "                                -3.0,1.0,-4.0,0.0, 3.0,-1.0,2.0,-2.0);\n" \
@@ -2558,10 +2562,6 @@ static const char *STENCIL_FS =
     "void main(){ vec4 c=texelFetch(u_src,ivec2(gl_FragCoord.xy)-u_off,0);\n"
     "  if(c.a<0.5) discard; frag=vec4(0.0); }\n";
 
-static GLuint compile_shader(GLenum type, const char *src) {
-    GLuint s = p_glCreateShader(type);
-    p_glShaderSource(s, 1, &src, NULL);
-    p_glCompileShader(s);
 /* Rewrite a GLSL 330 source for OpenGL ES 3.00: own #version line, explicit
  * precisions (ES fragment shaders have no default float precision and
  * integer samplers none at all), noperspective only where the NV extension
@@ -2616,12 +2616,16 @@ static char *gles_shader_source(GLenum type, const char *src) {
     return buf;
 }
 
-    GLint ok = 0; p_glGetShaderiv(s, PSXGL_COMPILE_STATUS, &ok);
-    if (!ok) { char log[1024]; log[0]=0; p_glGetShaderInfoLog(s, sizeof log, NULL, log);
+static GLuint compile_shader(GLenum type, const char *src) {
+    GLuint s = p_glCreateShader(type);
     char *es_src = s_gles ? gles_shader_source(type, src) : NULL;
     if (es_src) src = es_src;
-        fprintf(stdout, "psxrecomp: GL shader compile failed: %s\n", log);
+    p_glShaderSource(s, 1, &src, NULL);
     free(es_src);
+    p_glCompileShader(s);
+    GLint ok = 0; p_glGetShaderiv(s, PSXGL_COMPILE_STATUS, &ok);
+    if (!ok) { char log[1024]; log[0]=0; p_glGetShaderInfoLog(s, sizeof log, NULL, log);
+        fprintf(stdout, "psxrecomp: GL shader compile failed: %s\n", log);
         p_glDeleteShader(s); return 0; }
     return s;
 }
@@ -5659,14 +5663,38 @@ void gl_renderer_set_texture_lod(int mode, int aniso) {
 int gl_renderer_texture_lod(void) { return s_tex_lod; }
 int gl_renderer_anisotropy(void) { return s_tex_aniso; }
 static GLint s_uAccurate = -1, s_geo_uAccurate = -1;
+/* u_accurate as the shaders get it: 0 off, 1 on, 2..4 on with
+ * PSX_GL_QUANTIZE_UNDITHERED=1..3. Default 3 (ties down) so every GPU gives
+ * the same pixels; =0 restores the GPU's own rounding (diagnostic).
+ *
+ * psx_dither returns the colour of a primitive that is not dithered (a
+ * texture-modulated sprite, a polygon while the dither bit is clear) as
+ * computed: tex * col * 255/128 is k*col/16 in 8-bit steps, so it is often
+ * exactly half way between two of them. Which one the surface gets is then up
+ * to the GPU (float noise in the shader, tie rule of the unorm conversion):
+ * Radeon/Mesa mostly rounds these down, Adreno 650 and llvmpipe up. One 8-bit
+ * step alone is invisible, but ITF's result screen clamps with a saturating
+ * add followed by a subtract, which turns it into one 5-bit step over the
+ * whole panel. The switch makes the value deterministic in the shader:
+ *   1  truncate to 5 bits (k*8), the PS1's (texel*col)>>7
+ *   2  round to the 8-bit step, ties up
+ *   3  round to the 8-bit step, ties down (closest to the Radeon reference) */
+static int accurate_uniform(void) {
+    static int quant = -1;
+    if (quant < 0) {
+        const char *e = getenv("PSX_GL_QUANTIZE_UNDITHERED");
+        quant = (e && *e >= '0' && *e <= '3') ? *e - '0' : 3;
+    }
+    return s_accurate_blend ? 1 + quant : 0;
+}
 static void accurate_apply_uniforms(void) {
     if (!s_tex_prog) return;
     GLint prev = 0; glGetIntegerv(GL_CURRENT_PROGRAM, &prev);
     if (s_uAccurate < 0) s_uAccurate = p_glGetUniformLocation(s_tex_prog, "u_accurate");
     if (s_geo_uAccurate < 0 && s_geo_prog) s_geo_uAccurate = p_glGetUniformLocation(s_geo_prog, "u_accurate");
-    p_glUseProgram(s_tex_prog); p_glUniform1i(s_uAccurate, s_accurate_blend);
+    p_glUseProgram(s_tex_prog); p_glUniform1i(s_uAccurate, accurate_uniform());
     /* The dither snippet in the geometry program follows the same basis. */
-    if (s_geo_prog) { p_glUseProgram(s_geo_prog); p_glUniform1i(s_geo_uAccurate, s_accurate_blend); }
+    if (s_geo_prog) { p_glUseProgram(s_geo_prog); p_glUniform1i(s_geo_uAccurate, accurate_uniform()); }
     p_glUseProgram((GLuint)prev);
 }
 void gl_renderer_set_accurate_blending(int on) {
@@ -6934,6 +6962,7 @@ int gl_renderer_init_context(SDL_Window *win) {
     }
     glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE);
     const char *ver = (const char *)glGetString(GL_VERSION);
+    s_gles = (ver && strncmp(ver, "OpenGL ES", 9) == 0) ? 1 : 0;
     const char *gpu = (const char *)glGetString(0x1F01 /* GL_RENDERER */);
     fprintf(stdout, "psxrecomp: OpenGL context created (%s; %s)\n", ver ? ver : "?",
             gpu ? gpu : "?");
@@ -6962,7 +6991,6 @@ int gl_renderer_init_context(SDL_Window *win) {
             s_present_uSharpScale =
                 p_glGetUniformLocation(s_present_prog, "u_sharp_scale");
             s_present_uSharp =
-    s_gles = (ver && strncmp(ver, "OpenGL ES", 9) == 0) ? 1 : 0;
                 p_glGetUniformLocation(s_present_prog, "u_sharp");
             s_present_uGamma =
                 p_glGetUniformLocation(s_present_prog, "u_gamma");
@@ -7751,6 +7779,9 @@ static const char *FB_FS =
     "  vec3 k = floor(floor(c.rgb * 255.0 + 0.5) / 8.0);\n"
     "  vec3 rgb = u_accurate != 0 ? k * (8.0 / 255.0) : k / 31.0;\n"
     "  if (u_raw == 0) rgb = clamp(rgb * u_mod / 255.0 * 2.0, 0.0, 1.0);\n"
+    "  /* PSX_GL_QUANTIZE_UNDITHERED (accurate_uniform): the PS1's (k*mod)>>7. */\n"
+    "  if (u_raw == 0 && u_accurate == 2) rgb = min(floor(k * u_mod / 128.0 + 0.001), 31.0) * (8.0 / 255.0);\n"
+    "  if (u_raw == 0 && u_accurate > 2) rgb = floor(rgb * 255.0 + (u_accurate == 3 ? 0.515625 : 0.484375)) / 255.0;\n"
     "  frag = vec4(rgb, 1.0);\n"
     "}\n";
 static GLuint s_fb_prog = 0;
@@ -7786,7 +7817,7 @@ static void fb_bind(GLuint src_tex, int dl, int dy, int w, int h, int sl, int sy
     p_glUniform2f(s_fb_uSrcDelta, (float)(sl - dl), (float)(sy - dy));
     p_glUniform3f(s_fb_uMod, (float)r, (float)g, (float)b);
     p_glUniform1i(s_fb_uRaw, raw);
-    p_glUniform1i(s_fb_uAccurate, s_accurate_blend);
+    p_glUniform1i(s_fb_uAccurate, accurate_uniform());
 }
 
 /* An existing wide surface for base_x; never allocates (nothing to copy yet). */
@@ -8951,7 +8982,6 @@ uint32_t gl_renderer_stereo_capture_records(GLRenderStereoCapture *out, uint32_t
     memcpy(out, s_stereo_captures, count * sizeof *out);
     return count;
 }
-#if defined(__ANDROID__)
 /* GLES has no glGetTexImage: read the texture through a temporary FBO.
  * glReadPixels on GLES guarantees RGBA/UNSIGNED_BYTE; repack to RGB. Row
  * order matches glGetTexImage (texture origin first). */
@@ -8972,7 +9002,6 @@ static void stereo_read_rgb(GLuint tex, int w, int h, uint8_t *rgb) {
     p_glDeleteFramebuffers(1, &fb);
     free(rgba);
 }
-#endif
 static void stereo_dump(const StereoPair *p) {
     int w = p->tw[0], h = p->th[0];
     size_t n = (size_t)w * h * 3u;
@@ -8982,6 +9011,7 @@ static void stereo_dump(const StereoPair *p) {
     if (!rgb || !sbs) { free(rgb); free(sbs); return; }
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     for (int eye = 0; eye < 2; eye++) {
+#if defined(__ANDROID__)
         stereo_read_rgb(p->tex[eye], w, h, rgb + eye * n);
 #else
         if (s_gles) {
@@ -8990,6 +9020,7 @@ static void stereo_dump(const StereoPair *p) {
             glBindTexture(GL_TEXTURE_2D, p->tex[eye]);
             glGetTexImage(GL_TEXTURE_2D, 0, GL_RGB, GL_UNSIGNED_BYTE, rgb + eye * n);
         }
+#endif
         snprintf(path, sizeof path, "%s/p%06llu_%s.png", s_stereo_dump_dir,
                  (unsigned long long)p->id, eye ? "right" : "left");
         f = fopen(path, "wb");
