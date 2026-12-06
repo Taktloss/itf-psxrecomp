@@ -14,6 +14,8 @@
  *   - Windows: the Win32 Fiber API (ConvertThreadToFiber / CreateFiber /
  *     SwitchToFiber / DeleteFiber). Behavior is identical to the original.
  *   - POSIX (macOS/Linux): ucontext (makecontext / swapcontext).
+ *   - Android (Bionic has no ucontext switching), or -DPSX_FIBER_ASM: a small
+ *     callee-saved-register switch in assembly for AArch64 and x86-64 SysV.
  *
  * Cooperative, single-threaded: exactly one fiber runs at a time and all
  * switches are explicit. psx_fiber_current() is the GetCurrentFiber analog.
