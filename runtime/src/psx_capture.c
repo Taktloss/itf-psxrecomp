@@ -42,9 +42,10 @@ static FILE    *s_wav;
 static uint64_t s_wav_frames;
 static int      s_wav_started, s_wav_stopped;
 
-static InputEv *s_ev[2];
-static size_t   s_ev_n[2], s_ev_cap[2], s_ev_pos[2];
-static uint16_t s_hold[2] = { 0xFFFFu, 0xFFFFu };
+static InputEv *s_ev[PSX_CAPTURE_MAX_PLAYERS];
+static size_t   s_ev_n[PSX_CAPTURE_MAX_PLAYERS], s_ev_cap[PSX_CAPTURE_MAX_PLAYERS],
+                s_ev_pos[PSX_CAPTURE_MAX_PLAYERS];
+static uint16_t s_hold[PSX_CAPTURE_MAX_PLAYERS];
 static int      s_have_script;
 
 /* ---- options -------------------------------------------------------- */
@@ -129,7 +130,8 @@ static int load_script(const char *path)
 {
     FILE *f = fopen(path, "r");
     char line[512];
-    int lineno = 0;
+    int lineno = 0, p;
+    for (p = 0; p < PSX_CAPTURE_MAX_PLAYERS; p++) s_hold[p] = 0xFFFFu;
     if (!f) { fprintf(stderr, "psxrecomp capture: cannot open --input-script %s\n", path); return 0; }
     while (fgets(line, sizeof line, f)) {
         char *s = line, *h;
@@ -148,7 +150,11 @@ static int load_script(const char *path)
         while (*s && isspace((unsigned char)*s)) s++;
         if (isdigit((unsigned char)*s) && s[1] == ':') {
             player = *s - '1';
-            if (player < 0 || player > 1) player = 0;
+            if (player < 0 || player >= PSX_CAPTURE_MAX_PLAYERS) {
+                fprintf(stderr, "psxrecomp capture: %s:%d: player must be 1..%d\n",
+                        path, lineno, PSX_CAPTURE_MAX_PLAYERS);
+                fclose(f); return 0;
+            }
             s += 2;
         }
         while (*s) {
@@ -177,19 +183,30 @@ static int load_script(const char *path)
     return 1;
 }
 
+static void advance_player(int p)
+{
+    while (s_ev_pos[p] < s_ev_n[p] && s_ev[p][s_ev_pos[p]].frame <= s_cur) {
+        s_hold[p] = s_ev[p][s_ev_pos[p]].word;
+        s_ev_pos[p]++;
+    }
+}
+
 int psx_capture_input(int *p1, int *p2)
 {
-    int p;
     if (!s_have_script) return 0;
-    for (p = 0; p < 2; p++) {
-        while (s_ev_pos[p] < s_ev_n[p] && s_ev[p][s_ev_pos[p]].frame <= s_cur) {
-            s_hold[p] = s_ev[p][s_ev_pos[p]].word;
-            s_ev_pos[p]++;
-        }
-    }
+    advance_player(0);
+    advance_player(1);
     if (p1) *p1 = s_hold[0];
     if (p2) *p2 = s_ev_n[1] ? (int)s_hold[1] : -1;
     return 1;
+}
+
+int psx_capture_input_player(int player)
+{
+    if (!s_have_script || player < 0 || player >= PSX_CAPTURE_MAX_PLAYERS ||
+        !s_ev_n[player]) return -1;
+    advance_player(player);
+    return s_hold[player];
 }
 
 /* ---- files ---------------------------------------------------------- */

@@ -8181,6 +8181,22 @@ static void apply_input_override_port2(int override_word) {
 #endif
 }
 
+/* Capture scripts may drive seats 3+ ("3:" ... in --input-script), e.g. the
+ * pads on a multitap. A seat the script never addresses is left alone. */
+static void apply_capture_extra_pads(void) {
+    if (!psx_capture_requested() || replay_session_owns_p1()) return;
+    extern uint64_t s_frame_count;
+    for (int s = 2; s < PSX_MAX_PLAYERS && s < PSX_CAPTURE_MAX_PLAYERS; s++) {
+        const int w = psx_capture_input_player(s);
+        if (w < 0) continue;
+        if (!sio_get_pad_connected(s)) {
+            sio_set_pad_connected(s, 1);
+            sio_set_pad_analog(s, 0, 0x80, 0x80, 0x80, 0x80);
+        }
+        sio_set_pad_state_slot(s, pad_pulse_apply(s, s_frame_count, (uint16_t)w));
+    }
+}
+
 static void sample_mouse_ports(void);
 static bool mouse_seat_configured(void);
 static void sample_guncon_ports(void);
@@ -10705,6 +10721,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
             else
                 sample_pad_into_sio(override);
             apply_input_override_port2(override_p2);
+            apply_capture_extra_pads();
             env_pad_hold_apply();
         }
         if (!psx_selfcheck_input_locked()) replay_record_sampled_input();
@@ -11063,6 +11080,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
             }
             sample_pad_into_sio(override);
             apply_input_override_port2(override_p2);
+            apply_capture_extra_pads();
             env_pad_hold_apply();
             latency_ring_restamp_input();
         }

@@ -54,6 +54,13 @@ void psx_capture_audio(const int16_t *stereo, uint32_t frames);
  * script is loaded; *p1 / *p2 then hold active-low pad words (0xFFFF idle). */
 int psx_capture_input(int *p1, int *p2);
 
+/* Players a script line may address with its "N:" prefix (1-based). */
+#define PSX_CAPTURE_MAX_PLAYERS 8
+
+/* Scripted pad word of `player` (0-based) for the frame being presented, or
+ * -1 when the script never addresses that player (the seat stays as is). */
+int psx_capture_input_player(int player);
+
 /* --load-state FILE, or NULL. */
 const char *psx_capture_load_state_path(void);
 
