@@ -1558,6 +1558,10 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         tests/test_mod_pad_transform.c src/mod_pad_transform.c)
     target_include_directories(mod_pad_transform_test PRIVATE include)
     add_test(NAME mod_pad_transform_test COMMAND mod_pad_transform_test)
+    add_executable(pad_pulse_stretch_test
+        tests/test_pad_pulse_stretch.c src/pad_pulse_stretch.c)
+    target_include_directories(pad_pulse_stretch_test PRIVATE include)
+    add_test(NAME pad_pulse_stretch_test COMMAND pad_pulse_stretch_test)
     add_executable(psx_hotkey_pad_test tests/test_psx_hotkey_pad.c)
     target_include_directories(psx_hotkey_pad_test PRIVATE include)
     add_test(NAME psx_hotkey_pad_test COMMAND psx_hotkey_pad_test)

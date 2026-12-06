@@ -115,6 +115,7 @@ extern "C" uint32_t g_guest_last_store_addr, g_guest_last_store_val;
 #include "psx_stick.h"       /* radial SDL-stick -> DualShock response transform */
 #include "psx_trigger.h"     /* continuous SDL trigger -> 0..255 magnitude */
 #include "mod_pad_transform.h"
+#include "pad_pulse_stretch.h"
 #include "digital_pad_snapshot.h"
 #include "psx_hotkey_pad.h"   /* host shortcut bindings, direct claims */
 #include "psx_stick_fold.h"   /* default-map digital stick fold (host layer) */
@@ -8162,6 +8163,10 @@ static void apply_input_override_port2(int override_word) {
         return;
     }
     s_was_driven = 1;
+    {
+        extern uint64_t s_frame_count;
+        override_word = pad_pulse_apply(1, s_frame_count, (uint16_t)override_word);
+    }
     if (!sio_get_pad_connected(1)) {
         sio_set_pad_connected(1, 1);
         sio_set_pad_analog(1, 0, 0x80, 0x80, 0x80, 0x80);
@@ -8208,9 +8213,12 @@ static void sample_pad_into_sio(int override) {
         if (psx_selfcheck_mash_override(&mash))
             override = (int)mash;
     }
+    extern uint64_t s_frame_count;
     if (override >= 0) {
         psx_local_mouse_reset();
-        apply_input_override_to_sio(override);
+        /* Injected input is stretched like a live pad (option off: raw). */
+        apply_input_override_to_sio(
+            pad_pulse_apply(0, s_frame_count, (uint16_t)override));
         return;
     }
 #ifndef PSX_NO_DEBUG_TOOLS
@@ -8226,6 +8234,8 @@ static void sample_pad_into_sio(int override) {
     for (int s = 0; s < n; s++) {
         PsxNetPad pad;
         if (!pad_ext_resolve(&hooks, s, &pad)) continue;  /* no device in this port */
+        /* Mash assist (player option, off by default): see pad_pulse_stretch.h. */
+        pad.buttons = pad_pulse_apply(s, s_frame_count, pad.buttons);
         /* Ordinary input updates leave mode and configuration to the pad. */
         apply_pad_slot_to_sio(s, pad);
         if (psx_start_consumer_enabled())
@@ -20922,6 +20932,7 @@ int main(int argc, char** argv) {
      * PSX_FRAME_INTERPOLATION=0/1; PSX_FRAME_INTERPOLATION_FPS=0|90+. */
     auto apply_player_presentation_environment = [&]() {
     if (const char *e = std::getenv("PSX_LOW_LATENCY_INPUT")) g_low_latency_input = atoi(e) ? 1 : 0;
+    if (const char *e = std::getenv("PSX_PAD_PULSE_STRETCH")) pad_pulse_set_frames(atoi(e));
     if (const char *e = std::getenv("PSX_VSYNC"))             g_video_vsync       = atoi(e);
     /* Legacy image-blending environment switches are retired. */
     };

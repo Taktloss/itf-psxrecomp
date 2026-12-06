@@ -69,6 +69,7 @@ inline const PlayerSettingSpec kExtraPlayerSettings[] = {
     {"audio","buffer_ms","Audio buffer (milliseconds)","General",PlayerSettingKind::Integer,30,500,""},
     {"controller","anti_deadzone","Analog anti-deadzone (0-32767)","General",PlayerSettingKind::Integer,0,32767,""},
     {"controller","experimental_jogcon_force_feedback_invert","Invert JogCon force feedback","General",PlayerSettingKind::Boolean,0,1,""},
+    {"controller","pulse_stretch","Mash assist: min. frames per press (0 = off, original)","General",PlayerSettingKind::Integer,0,4,""},
     {"controller","select_shortcuts","Enable fallback Select shortcuts","General",PlayerSettingKind::Boolean,0,1,""},
     {"audio","spu_hq","Enhanced audio (high-quality mix)","General",PlayerSettingKind::Boolean,0,1,""},
     {"video","rewind","Rewind","General",PlayerSettingKind::Boolean,0,1,"",kRewind},
