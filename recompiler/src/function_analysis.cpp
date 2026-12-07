@@ -1149,8 +1149,9 @@ bool resolve_exact_bounded_jump_table(
         return false;
     }
 
-    // Exact guards: sltiu; beq; nop; sll, or sltiu; beq; lui; addiu; sll.
-    // The latter schedules the table's LUI in the bounds branch's delay slot.
+    // Exact guards: sltiu; beq; nop; sll, or sltiu; beq; lui; addiu; sll,
+    // or sltiu; beq; <independent delay>; lui; addiu; sll.
+    // The second schedules the table's LUI in the bounds branch's delay slot.
     // Keep both forms in parity with the Python capture verifier.
     if (sll_pc < entry + 12u) return false;
     uint32_t guard_pc = sll_pc - 8u;
@@ -1158,6 +1159,7 @@ bool resolve_exact_bounded_jump_table(
     auto before_scale = read(sll_pc - 4u);
     if (!before_scale.has_value()) return false;
     bool scheduled_base = *before_scale != 0u;
+    bool delay_filled = false;
     if (scheduled_base) {
         // R3000 JR would see the old target register without this load delay.
         if (lw_pc != jr_pc - 8u) return false;
@@ -1174,6 +1176,32 @@ bool resolve_exact_bounded_jump_table(
             ((*before_scale >> 16) & 0x1Fu) != base_reg ||
             upper_reg == index_reg || base_reg == index_reg) {
             return false;
+        }
+        // The compiler may instead fill the bounds branch's delay slot with an
+        // unrelated instruction and schedule the base pair after it:
+        // sltiu; beq; <delay>; lui; addiu; sll (ITF 2 event modules). The
+        // delay instruction runs on both paths, so it may not be control flow
+        // and may not write the index, the guard or either base register.
+        auto bound_probe = read(bound_pc);
+        if (bound_probe.has_value() &&
+            !(((*bound_probe >> 26) & 0x3Fu) == 0x0Bu &&
+              ((*bound_probe >> 21) & 0x1Fu) == index_reg)) {
+            if (sll_pc < entry + 20u) return false;
+            uint32_t delay_pc = guard_pc;
+            auto delay_word = read(delay_pc);
+            guard_pc -= 4u;
+            bound_pc -= 4u;
+            auto outer = read(bound_pc);
+            uint32_t guard_probe =
+                outer.has_value() ? ((*outer >> 16) & 0x1Fu) : 0u;
+            if (!delay_word.has_value() || is_control(delay_pc, *delay_word) ||
+                exact_instruction_writes_gpr(*delay_word, index_reg) ||
+                exact_instruction_writes_gpr(*delay_word, guard_probe) ||
+                exact_instruction_writes_gpr(*delay_word, base_reg) ||
+                exact_instruction_writes_gpr(*delay_word, upper_reg)) {
+                return false;
+            }
+            delay_filled = true;
         }
     }
     auto guard_word_opt = read(guard_pc);
@@ -1252,7 +1280,8 @@ bool resolve_exact_bounded_jump_table(
             break;
         }
     }
-    if (scheduled_base && (lui_pc != guard_pc + 4u || low_pc != sll_pc - 4u))
+    if (scheduled_base &&
+        (lui_pc != guard_pc + (delay_filled ? 8u : 4u) || low_pc != sll_pc - 4u))
         return false;
     if (lui_pc == 0u || (in_delay_slot(lui_pc) && !scheduled_base) ||
         (low_pc != 0u && in_delay_slot(low_pc)) ||

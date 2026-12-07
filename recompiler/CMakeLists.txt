@@ -1151,6 +1151,15 @@ if(BUILD_TESTING)
                     --recompiler $<TARGET_FILE:psxrecomp-game>
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
 
+        # A switch whose bound branch carries an unrelated delay-slot
+        # instruction before the scheduled base pair still resolves; a delay
+        # instruction that touches index, guard or base does not (ITF 2).
+        add_test(
+            NAME overlay_jump_table_delay_slot
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/../tools/tests/test_overlay_jump_table_delay_slot.py
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
+
         # Cross-image call evidence (main EXE, other captured images) roots
         # an overlay function only where the overlay's own bytes prove the
         # boundary (beads-eio.3.191, category a).

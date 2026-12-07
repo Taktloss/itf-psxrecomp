@@ -187,6 +187,59 @@ void check_scheduled_switch() {
     }
 }
 
+// ITF 2 (SLES-02448): sltiu; beq; <independent delay>; lui; addiu; sll.
+ApeSwitchFixture make_delay_filled_switch() {
+    auto f = make_scheduled_switch();
+    const size_t text = 2048;
+    put32(f.image, text + 0x504, 0x2C620003u); // sltiu v0,v1,3
+    put32(f.image, text + 0x508, 0x1040001Du); // beq v0,zero,+0x580
+    put32(f.image, text + 0x50C, 0xAFBF0010u); // sw ra,16(sp) (delay)
+    put32(f.image, text + 0x510, 0x3C028001u); // lui v0,0x8001
+    put32(f.image, text + 0x514, 0x24420A00u); // addiu v0,v0,0xa00
+    return f;
+}
+
+void check_delay_filled_switch() {
+    const size_t text = 2048;
+    auto f = make_delay_filled_switch();
+    auto exe = parse(f.image);
+    PSXRecomp::ExactJumpTable table;
+    CHECK(PSXRecomp::resolve_exact_bounded_jump_table(
+              exe, f.entry, kLoad + 0x600u, f.jr_pc, 2u, table) &&
+          table.table_base == f.table && table.table_count == 3u,
+          "delay-filled table constant resolves exactly");
+    std::set<uint32_t> targets;
+    for (auto target : table.targets) targets.insert(target.second);
+    CHECK(targets == std::set<uint32_t>(f.cases.begin(), f.cases.end()),
+          "delay-filled table has exactly the expected case targets");
+    PSXRecomp::FunctionAnalyzer analyzer(exe);
+    auto result = analyzer.analyze_exact_entries({f.entry});
+    for (auto target : f.cases)
+        CHECK(result.exact_reachable_pcs.count(target),
+              "delay-filled switch cases are reached from the function root");
+
+    auto moved = f;
+    put32(moved.image, text + 0x50C, 0x00E0B021u); // addu s6,a3,zero
+    CHECK(resolves_ape_switch(moved, moved.entry),
+          "independent register move in the delay slot resolves");
+
+    auto jump = [](uint32_t offset) {
+        return 0x08000000u | (((kLoad + offset) >> 2) & 0x03FFFFFFu);
+    };
+    const std::vector<std::pair<size_t, uint32_t>> mutations = {
+        {0x50C, 0x00E01821u}, // delay writes the index (addu v1,a3,zero)
+        {0x50C, 0x00E01021u}, // delay writes guard and base (addu v0,...)
+        {0x50C, 0x8C620000u}, // delay loads into the guard/base register
+        {0x50C, jump(0x580)}, // control flow in the delay slot
+    };
+    for (auto change : mutations) {
+        auto broken = f;
+        put32(broken.image, text + change.first, change.second);
+        CHECK(!resolves_ape_switch(broken, broken.entry),
+              "unsafe delay-slot instruction fails closed");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -393,6 +446,7 @@ int main() {
     }
 
     check_scheduled_switch();
+    check_delay_filled_switch();
     auto image = make_exe_buffer(0x2000);
     const size_t text = 2048;
 

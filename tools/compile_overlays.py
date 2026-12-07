@@ -1220,7 +1220,10 @@ def _find_jump_table_targets(data: bytes, load_addr: int, size: int,
     Also accept ``sltiu; beq; lui; addiu; sll``: the LUI executes in the
     guard's delay slot, then ADDIU completes the base on the in-range path.
     That exact pair may not overwrite the checked index, and direct edges
-    may not bypass the bound (including edges from switch cases).
+    may not bypass the bound (including edges from switch cases).  The same
+    pair may follow an unrelated delay-slot instruction instead
+    (``sltiu; beq; <delay>; lui; addiu; sll``) when that instruction is not
+    control flow and writes neither the index, the guard nor the base.
 
     ``table_base`` must be a nearest-definition LUI, optionally followed by a
     nearest-definition ADDIU.  The lower instruction may rename the
@@ -1282,6 +1285,7 @@ def _find_jump_table_targets(data: bytes, load_addr: int, size: int,
     # The bound must guard this exact index on the sole fallthrough into SLL.
     sltiu_pc = sll_pc - 12
     branch_pc = sll_pc - 8
+    delay_filled = False
     scheduled_base = _word_at(data, load_addr, sll_pc - 4) != 0
     if scheduled_base:
         # R3000 load delay: JR must not consume the immediately preceding LW.
@@ -1298,6 +1302,28 @@ def _find_jump_table_targets(data: bytes, load_addr: int, size: int,
                 ((upper >> 16) & 31) != ((lower >> 21) & 31) or
                 index_reg in (table_reg, (upper >> 16) & 31)):
             return set()
+        # The compiler may instead fill the bound branch's delay slot with an
+        # unrelated instruction and schedule the base pair after it
+        # (``sltiu; beq; <delay>; lui; addiu; sll``, ITF 2 event modules).
+        # The delay instruction runs on both paths: it may not be control
+        # flow and may not write the index, the guard or either base register.
+        sltiu_probe = _word_at(data, load_addr, sltiu_pc)
+        if (sltiu_probe is None or ((sltiu_probe >> 26) & 0x3F) != 0x0B or
+                ((sltiu_probe >> 21) & 0x1F) != index_reg):
+            delay_pc = branch_pc
+            delay_word = _word_at(data, load_addr, delay_pc)
+            sltiu_pc -= 4
+            branch_pc -= 4
+            outer = _word_at(data, load_addr, sltiu_pc)
+            guard_probe = ((outer >> 16) & 0x1F) if outer is not None else 0
+            if (delay_word is None or
+                    not _is_valid_mips_word(delay_word) or
+                    _is_control_flow(delay_word) or
+                    any(_instruction_writes_gpr(delay_word, reg) for reg in
+                        (index_reg, guard_probe, table_reg,
+                         (upper >> 16) & 0x1F))):
+                return set()
+            delay_filled = True
     if sltiu_pc < entry or (sltiu_pc >= entry + 4 and
             _is_control_flow(_word_at(data, load_addr, sltiu_pc - 4))):
         return set()
@@ -1358,7 +1384,7 @@ def _find_jump_table_targets(data: bytes, load_addr: int, size: int,
     else:
         return set()
 
-    if scheduled_base and (constant_pc != branch_pc + 4 or
+    if scheduled_base and (constant_pc != branch_pc + (8 if delay_filled else 4) or
                            table_def_pc != sll_pc - 4):
         return set()
 
