@@ -1919,6 +1919,26 @@ static const char *PRESENT_FS =
     "uniform int  u_sharp;\n"
     "uniform float u_gamma;\n"
     "uniform int  u_chroma;   /* [video] fmv_chroma_smoothing (24-bit frames) */\n"
+    /* u_q5 (present_q5): the source is the 15-bit VRAM surface. The PS1 shows
+     * 5 bits per channel; the surface holds 8, and a semi-transparent blend
+     * (factor 128/255, apply_psx_blend) leaves a few low bits whose rounding
+     * differs per GPU. Every source texel is cut to its 5-bit value BEFORE
+     * filtering (1 nearest, 2 bilinear done here), so the filters still blend
+     * between real PS1 colours. 0 = the hardware sample as before. */
+    "uniform int  u_q5;\n"
+    "vec4 q5(vec4 c){ return vec4(floor((c.rgb * 255.0 + 0.5) / 8.0) * (8.0 / 255.0), c.a); }\n"
+    "vec4 src_tap(vec2 uv){\n"
+    "  if (u_q5 == 0) return texture(u_tex, uv);\n"
+    "  ivec2 sz = textureSize(u_tex, 0);\n"
+    "  vec2 sp = uv * vec2(sz);\n"
+    "  if (u_q5 == 1) return q5(texelFetch(u_tex, clamp(ivec2(floor(sp)), ivec2(0), sz - 1), 0));\n"
+    "  sp -= 0.5;\n"
+    "  vec2 fl = floor(sp), f = sp - fl;\n"
+    "  ivec2 i0 = clamp(ivec2(fl), ivec2(0), sz - 1), i1 = clamp(ivec2(fl) + 1, ivec2(0), sz - 1);\n"
+    "  vec4 a = mix(q5(texelFetch(u_tex, i0, 0)), q5(texelFetch(u_tex, ivec2(i1.x, i0.y), 0)), f.x);\n"
+    "  vec4 b = mix(q5(texelFetch(u_tex, ivec2(i0.x, i1.y), 0)), q5(texelFetch(u_tex, i1, 0)), f.x);\n"
+    "  return mix(a, b, f.y);\n"
+    "}\n"
     PSX_SCANLINE_UNIFORMS
     /* Catmull-Rom bicubic via 9 bilinear taps. Sharper than plain bilinear at
      * the same smoothness, with mild overshoot that reads as edge definition.
@@ -1937,15 +1957,15 @@ static const char *PRESENT_FS =
     "  vec2 t3 = (t1 + 2.0) / u_tex_size;\n"
     "  vec2 t12 = (t1 + w2 / w12) / u_tex_size;\n"
     "  vec4 r = vec4(0.0);\n"
-    "  r += texture(u_tex, vec2(t0.x , t0.y )) * (w0.x  * w0.y );\n"
-    "  r += texture(u_tex, vec2(t12.x, t0.y )) * (w12.x * w0.y );\n"
-    "  r += texture(u_tex, vec2(t3.x , t0.y )) * (w3.x  * w0.y );\n"
-    "  r += texture(u_tex, vec2(t0.x , t12.y)) * (w0.x  * w12.y);\n"
-    "  r += texture(u_tex, vec2(t12.x, t12.y)) * (w12.x * w12.y);\n"
-    "  r += texture(u_tex, vec2(t3.x , t12.y)) * (w3.x  * w12.y);\n"
-    "  r += texture(u_tex, vec2(t0.x , t3.y )) * (w0.x  * w3.y );\n"
-    "  r += texture(u_tex, vec2(t12.x, t3.y )) * (w12.x * w3.y );\n"
-    "  r += texture(u_tex, vec2(t3.x , t3.y )) * (w3.x  * w3.y );\n"
+    "  r += src_tap(vec2(t0.x , t0.y )) * (w0.x  * w0.y );\n"
+    "  r += src_tap(vec2(t12.x, t0.y )) * (w12.x * w0.y );\n"
+    "  r += src_tap(vec2(t3.x , t0.y )) * (w3.x  * w0.y );\n"
+    "  r += src_tap(vec2(t0.x , t12.y)) * (w0.x  * w12.y);\n"
+    "  r += src_tap(vec2(t12.x, t12.y)) * (w12.x * w12.y);\n"
+    "  r += src_tap(vec2(t3.x , t12.y)) * (w3.x  * w12.y);\n"
+    "  r += src_tap(vec2(t0.x , t3.y )) * (w0.x  * w3.y );\n"
+    "  r += src_tap(vec2(t12.x, t3.y )) * (w12.x * w3.y );\n"
+    "  r += src_tap(vec2(t3.x , t3.y )) * (w3.x  * w3.y );\n"
     "  return r;\n"
     "}\n"
     PSX_SCANLINE_FUNC
@@ -1968,7 +1988,7 @@ static const char *PRESENT_FS =
     "  vec4 acc = vec4(0.0);\n"
     "  for (int j = 0; j < n.y; j++)\n"
     "    for (int i = 0; i < n.x; i++)\n"
-    "      acc += texture(u_tex, clamp((base + vec2(i, j) * st) / u_tex_size, lo, hi));\n"
+    "      acc += src_tap(clamp((base + vec2(i, j) * st) / u_tex_size, lo, hi));\n"
     "  return acc / float(n.x * n.y);\n"
     "}\n"
     "void main(){\n"
@@ -1989,7 +2009,7 @@ static const char *PRESENT_FS =
     "      vec2 hi = max(u_uv_rect.xy, u_uv_rect.zw);\n"
     "      uv = clamp(uv, lo, hi);\n"
     "    }\n"
-    "    c = texture(u_tex, uv);\n"
+    "    c = src_tap(uv);\n"
     "  }\n"
     /* MDEC decodes 4:2:0 video: one Cb/Cr pair per 2x2 pixels, upsampled by
      * replication, so saturated edges in a 24-bit movie frame show 2-pixel
@@ -5664,8 +5684,11 @@ int gl_renderer_texture_lod(void) { return s_tex_lod; }
 int gl_renderer_anisotropy(void) { return s_tex_aniso; }
 static GLint s_uAccurate = -1, s_geo_uAccurate = -1;
 /* u_accurate as the shaders get it: 0 off, 1 on, 2..4 on with
- * PSX_GL_QUANTIZE_UNDITHERED=1..3. Default 3 (ties down) so every GPU gives
- * the same pixels; =0 restores the GPU's own rounding (diagnostic).
+ * PSX_GL_QUANTIZE_UNDITHERED=1..3. Default 1 (the PS1's 5-bit truncation):
+ * VRAM then only ever holds k*8, so B/2+F/2 and B+F/4 never land on an 8-bit
+ * tie and every GPU blends to the same pixels (an 8-bit surface value showed
+ * per-GPU +-1 on half-transparent text, ITF 2). =0 restores the GPU's own
+ * rounding (diagnostic); 2/3 keep the old 8-bit step.
  *
  * psx_dither returns the colour of a primitive that is not dithered (a
  * texture-modulated sprite, a polygon while the dither bit is clear) as
@@ -5683,7 +5706,7 @@ static int accurate_uniform(void) {
     static int quant = -1;
     if (quant < 0) {
         const char *e = getenv("PSX_GL_QUANTIZE_UNDITHERED");
-        quant = (e && *e >= '0' && *e <= '3') ? *e - '0' : 3;
+        quant = (e && *e >= '0' && *e <= '3') ? *e - '0' : 1;
     }
     return s_accurate_blend ? 1 + quant : 0;
 }
@@ -6212,6 +6235,27 @@ static int s_fmv_filter_cfg = 0;          /* VIDEO_FMV_FILTER_NEAREST */
  * 24-bit (MDEC) scanout (main.cpp notes it before gl_renderer_present). */
 static int s_fmv_chroma = 0, s_present_d24 = 0;
 static GLint s_present_uChroma = -1;
+static GLint s_present_uQ5 = -1;
+/* Set by the 15-bit VRAM presents right before present_target_quad, which
+ * consumes it (u_q5 in PRESENT_FS). Every other present_target_quad (hold-last
+ * drawable, stereo, shared texture) and every other user of s_present_prog
+ * sees 0. */
+static int s_present_q5_req = 0;
+/* The PS1 shows 5 bits per channel. Cut the displayed VRAM surface to that
+ * whenever dithering is on (the faithful setting); with dithering off the
+ * extra bits are the elective true-colour image and stay. Needs the k*8 basis
+ * of accurate blending, i.e. a surface this backend rasterised: the software
+ * renderer presents its own full-range pixels through the same path and must
+ * stay as it is. PSX_GL_PRESENT_5BIT=0 turns it off (diagnostic). */
+static int present_q5(void) {
+    static int env = -1;
+    if (env < 0) {
+        const char *e = getenv("PSX_GL_PRESENT_5BIT");
+        env = (e && *e == '0') ? 0 : 1;
+    }
+    return env && s_accurate_blend && s_dither_mode != 0 &&
+           gr_backend() == GR_BACKEND_OPENGL;
+}
 static uint64_t s_fmv_chroma_frames = 0;
 void gl_renderer_set_fmv_chroma_smoothing(int on) {
     GL_RT_SYNC("fmv_chroma");
@@ -6996,6 +7040,8 @@ int gl_renderer_init_context(SDL_Window *win) {
                 p_glGetUniformLocation(s_present_prog, "u_gamma");
             s_present_uChroma =
                 p_glGetUniformLocation(s_present_prog, "u_chroma");
+            s_present_uQ5 =
+                p_glGetUniformLocation(s_present_prog, "u_q5");
             s_present_uScanline =
                 p_glGetUniformLocation(s_present_prog, "u_scanline");
             s_present_uScanStrength =
@@ -10161,6 +10207,9 @@ static void present_target_quad(GLuint tex, float tex_w, float tex_h,
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (linear || area) ? GL_LINEAR : GL_NEAREST);
     p_glUseProgram(s_present_prog);
     p_glUniform1i(s_present_uTex, 0);
+    const int q5 = s_present_q5_req ? ((linear || area) ? 2 : 1) : 0;
+    s_present_q5_req = 0;
+    if (s_present_uQ5 >= 0) p_glUniform1i(s_present_uQ5, q5);
     present_set_gamma(s_present_uGamma, apply_gamma);
     /* The rasterized path already renders at the internal scale, so it has no
      * low-res source to reconstruct — keep the plain sample, unless the
@@ -10211,6 +10260,7 @@ static void present_target_quad(GLuint tex, float tex_w, float tex_h,
     p_glBindVertexArray(s_present_vao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     p_glBindVertexArray(0);
+    if (q5 && s_present_uQ5 >= 0) p_glUniform1i(s_present_uQ5, 0);
     p_glUseProgram(0);
 }
 
@@ -10419,6 +10469,7 @@ static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
             tw = present_alloc_extent(src_tw, s_hr_scale);
             th = present_alloc_extent(VRAM_H, s_hr_scale);
         }
+        s_present_q5_req = present_q5();
         present_target_quad(src_tex, tw, th,
                             src_x, src_y, w, h, linear, lx, ly, lw, lh, 1, 1, src_scale);
         postfx_note_source(src_fbo, src_tex, tw, th, src_x, src_y, w, h);
@@ -10587,6 +10638,7 @@ static int present_wide_fbo_impl(int disp_x, int disp_y, int disp_h, int linear)
     /* The surface is allocated at its own scale (s_wide_as), the level. */
     const float wext = (wide_as > s_out_scale && s_out_scale >= 1)
                            ? (float)wide_as / (float)s_out_scale : 1.0f;
+    s_present_q5_req = present_q5();
     present_target_quad(tex, (float)g_wide_w * wext, (float)VRAM_H * wext,
                         0, disp_y, g_wide_w, disp_h, linear, lx, ly, lw, lh, 1, 1, s_out_scale);
     postfx_note_source(fbo, tex, (float)g_wide_w * wext, (float)VRAM_H * wext,
