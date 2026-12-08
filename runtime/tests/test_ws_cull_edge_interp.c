@@ -778,6 +778,46 @@ static void test_wide_nclip_branches(void) {
     gpu_ws_set_margin_override(-1);
 }
 
+/* frustum_half_width_sites: `sll rd, rt, log2(w)` and `lui rt, w*w >> 16`
+ * of a side-plane visibility test use w + margin; unlisted PCs, other shift
+ * amounts and other immediates stay vanilla; identity at margin 0. */
+static void test_frustum_half_width(void) {
+    CPUState cpu;
+    memset(&cpu, 0, sizeof cpu);
+    const uint32_t sll_site = CODE + 0x200u, lui_site = CODE + 0x204u;
+    const uint32_t sites[] = { sll_site, lui_site };
+    /* sll v1, v1, 8 and lui a0, 1 (0x10000 = 256 * 256) */
+    const uint32_t sll8 = (3u << 16) | (3u << 11) | (8u << 6);
+    const uint32_t sll7 = (3u << 16) | (3u << 11) | (7u << 6);
+    const uint32_t lui1 = i_type(0x0Fu, 0, 4, 1);
+    const uint32_t lui2 = i_type(0x0Fu, 0, 4, 2);
+    gpu_ws_set_frustum_half_width_sites(sites, 2, 256);
+    CHECK(psx_ws_frustum_half_width_width() == 256u, "half width stored");
+
+    for (int m = 0; m <= 85; m += 85) {
+        gpu_ws_set_margin_override(m);
+        cpu.gpr[3] = 100u;
+        (void)step(&cpu, sll_site, sll8);
+        CHECK(cpu.gpr[3] == 100u * (256u + (uint32_t)m), "sll 8 -> x*(w+m), m=%d", m);
+        cpu.gpr[3] = (uint32_t)-100;
+        (void)step(&cpu, sll_site, sll8);
+        CHECK(cpu.gpr[3] == (uint32_t)(-100 * (256 + m)), "sll 8 negative, m=%d", m);
+        cpu.gpr[3] = 100u;
+        (void)step(&cpu, sll_site, sll7);
+        CHECK(cpu.gpr[3] == 100u << 7, "sll 7 is not the half width, m=%d", m);
+        cpu.gpr[3] = 100u;
+        (void)step(&cpu, CODE + 0x208u, sll8);
+        CHECK(cpu.gpr[3] == 100u << 8, "unlisted sll, m=%d", m);
+        (void)step(&cpu, lui_site, lui1);
+        CHECK(cpu.gpr[4] == (256u + (uint32_t)m) * (256u + (uint32_t)m),
+              "lui 1 -> (w+m)^2, m=%d", m);
+        (void)step(&cpu, lui_site, lui2);
+        CHECK(cpu.gpr[4] == 0x20000u, "lui 2 is not w^2, m=%d", m);
+    }
+    gpu_ws_set_margin_override(-1);
+    gpu_ws_set_frustum_half_width_sites(NULL, 0, 0);
+}
+
 int main(int argc, char **argv) {
     if (argc > 1) s_capture_path = argv[1];
     test_store();
@@ -789,6 +829,7 @@ int main(int argc, char **argv) {
     test_sxy_fold();
     test_gte_summary_reject();
     test_wide_nclip_branches();
+    test_frustum_half_width();
     if (failures) {
         fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

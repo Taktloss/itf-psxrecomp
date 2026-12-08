@@ -269,6 +269,7 @@ apply the same helpers.
 | `bgez_sites` | `bgez SX, keep` (other vertices of a left chain) | taken while `SX >= -m` |
 | `clip_edge_x_load_sites` | `lh`/`lhu`/`lw` of a clip-rectangle X bound, to a nonzero register | a loaded `0` becomes `-m`, a loaded `clip_edge_width` becomes `W + m`; other values unchanged |
 | `clip_width_load_sites` | `lh`/`lhu`/`lw` of a full viewport width that the renderer halves and compares around the projection centre (`OFX ± W/2`), to a nonzero register | a loaded `clip_width` becomes `W + 2m`; other values unchanged |
+| `frustum_half_width_sites` | `sll rd, rt, log2(w)` or `lui rt, (w*w) >> 16` of a side-plane visibility test with half width `w = frustum_half_width` | `rd = rt * (w + m)`, `rt = (w + m)^2` |
 | `branch_keep_sites` | a conditional reject branch (`beq`, `bne`, `blez`, `bgtz` or REGIMM) | not taken |
 
 `bgez_sites` pairs with `bltz_sites`. A compiled renderer often tests the left
@@ -308,6 +309,24 @@ first `screen_w_imms` entry.
 [widescreen.cull]
 clip_width_load_sites = ["0x8006FFC0", "0x800707B0"]  # lw v0,-0x4d7c(v0)
 clip_width = 512                                      # optional; 1..2048
+```
+
+`frustum_half_width_sites` covers per-object visibility tests that work
+before projection. International Track & Field 2 (SLES-02448) tests each
+object's view-space centre against the side planes `x/z = ±w/H` as
+`|H*x -+ w*z| < r*sqrt(H^2 + w^2)`, with the half width `w = 256` compiled in
+twice: `sll v1,v1,8` (`w*z`) and `lui a0,1` (`w^2`). Listing both widens the
+planes to `w + m`, so objects at the wide edges stay drawn while objects
+beside the camera are still rejected. Forcing the comparison with
+`[[widescreen.cull.keep]]` instead drew those too, and their badly projected
+polygons reached into the picture. At 4:3, `rt * w` equals `rt << log2(w)`
+modulo 2^32, so the code is bit-identical. `frustum_half_width` must be a
+power of two and defaults to half the first `screen_w_imms` entry.
+
+```toml
+[widescreen.cull]
+frustum_half_width_sites = ["0x8001B398", "0x8001B3CC"]  # lui a0,1; sll v1,v1,8
+frustum_half_width = 256                                 # optional; power of two
 ```
 
 The interpreter's copies of these lists are sorted and capped at 256 entries

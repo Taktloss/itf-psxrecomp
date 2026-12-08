@@ -149,6 +149,12 @@ struct CodeGenConfig {
     // revealed, other values unchanged; identity at 4:3.
     std::set<uint32_t> ws_cull_clip_width_load_sites;
     uint32_t ws_cull_clip_width = 0x280;
+    // `sll rd,rt,log2(w)` / `lui rt,(w*w)>>16` constants of a side-plane
+    // visibility test with half screen width w, emitted through
+    // psx_ws_frustum_half_width ([widescreen.cull] frustum_half_width_sites):
+    // w -> w+margin while revealed; identity at 4:3.
+    std::set<uint32_t> ws_cull_frustum_half_width_sites;
+    uint32_t ws_cull_frustum_half_width = 0xA0;
 
     // Explicit horizontal low-edge widen sites ([widescreen.cull]
     // negsub_sites): `subu rd, zero, rs` becomes `-rs - x_margin`.

@@ -293,6 +293,8 @@ static int psxrecomp_game_main(int argc, char** argv) {
     uint32_t              ws_cull_clip_edge_width = 0; // [widescreen.cull] clip_edge_width
     std::set<uint32_t>    ws_cull_clip_width_load; // [widescreen.cull] clip_width_load_sites
     uint32_t              ws_cull_clip_width = 0; // [widescreen.cull] clip_width
+    std::set<uint32_t>    ws_cull_frustum_half_width; // [widescreen.cull] frustum_half_width_sites
+    uint32_t              ws_cull_frustum_half_width_value = 0; // [widescreen.cull] frustum_half_width
     std::vector<PSXRecompV4::WidescreenCullKeepSite> ws_cull_keep;
     std::vector<PSXRecompV4::WidescreenSxyCullSite> ws_cull_sxy;
     std::vector<PSXRecompV4::WidescreenPackedXSite> ws_cull_packed_x;
@@ -380,6 +382,10 @@ static int psxrecomp_game_main(int argc, char** argv) {
                                        cfg.ws_cull_clip_width_load_sites.end());
         if (!cfg.ws_cull_clip_width_load_sites.empty())
             ws_cull_clip_width = PSXRecompV4::ws_cull_clip_width(cfg);
+        ws_cull_frustum_half_width.insert(cfg.ws_cull_frustum_half_width_sites.begin(),
+                                          cfg.ws_cull_frustum_half_width_sites.end());
+        if (!cfg.ws_cull_frustum_half_width_sites.empty())
+            ws_cull_frustum_half_width_value = PSXRecompV4::ws_cull_frustum_half_width(cfg);
         ws_cull_keep = cfg.ws_cull_keep_sites;
         ws_cull_sxy = cfg.ws_cull_sxy_sites;
         ws_cull_packed_x = cfg.ws_cull_packed_x_sites;
@@ -511,6 +517,12 @@ static int psxrecomp_game_main(int argc, char** argv) {
                                        wscfg.ws_cull_clip_width_load_sites.end());
         if (!wscfg.ws_cull_clip_width_load_sites.empty() && !ws_cull_clip_width)
             ws_cull_clip_width = PSXRecompV4::ws_cull_clip_width(wscfg);
+        ws_cull_frustum_half_width.insert(wscfg.ws_cull_frustum_half_width_sites.begin(),
+                                          wscfg.ws_cull_frustum_half_width_sites.end());
+        if (!wscfg.ws_cull_frustum_half_width_sites.empty() &&
+            !ws_cull_frustum_half_width_value)
+            ws_cull_frustum_half_width_value =
+                PSXRecompV4::ws_cull_frustum_half_width(wscfg);
         if (ws_cull_keep.empty()) ws_cull_keep = wscfg.ws_cull_keep_sites;
         if (ws_cull_sxy.empty()) ws_cull_sxy = wscfg.ws_cull_sxy_sites;
         if (ws_cull_packed_x.empty()) ws_cull_packed_x = wscfg.ws_cull_packed_x_sites;
@@ -740,6 +752,7 @@ static int psxrecomp_game_main(int argc, char** argv) {
         check_set("widescreen.cull.bgez_sites", ws_cull_bgez);
         check_set("widescreen.cull.clip_edge_x_load_sites", ws_cull_clip_edge_x_load);
         check_set("widescreen.cull.clip_width_load_sites", ws_cull_clip_width_load);
+        check_set("widescreen.cull.frustum_half_width_sites", ws_cull_frustum_half_width);
         check_set("widescreen.backdrop.x_sites", ws_backdrop_x);
         check_set("widescreen.backdrop.unsquash_funcs", ws_backdrop_unsquash);
         check_set("persist_options.init_store_pc", persist_init_sites);
@@ -1661,6 +1674,11 @@ static int psxrecomp_game_main(int argc, char** argv) {
         codegen_config.ws_cull_clip_width = ws_cull_clip_width;
     else if (!ws_cull_w_imms.empty())
         codegen_config.ws_cull_clip_width = 2u * ws_cull_w_imms.front();
+    codegen_config.ws_cull_frustum_half_width_sites = ws_cull_frustum_half_width;
+    if (ws_cull_frustum_half_width_value)
+        codegen_config.ws_cull_frustum_half_width = ws_cull_frustum_half_width_value;
+    else if (!ws_cull_w_imms.empty())
+        codegen_config.ws_cull_frustum_half_width = ws_cull_w_imms.front() / 2u;
     codegen_config.ws_cull_keep_sites = ws_cull_keep;
     codegen_config.ws_cull_sxy_sites = ws_cull_sxy;
     codegen_config.ws_cull_packed_x_sites = ws_cull_packed_x;

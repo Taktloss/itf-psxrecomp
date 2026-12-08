@@ -154,6 +154,10 @@ uint32_t overlay_codegen_config_hash(const GameConfig& c) {
         h.words("cull_clip_width_load", c.ws_cull_clip_width_load_sites);
         h.u32(ws_cull_clip_width(c));
     }
+    if (!c.ws_cull_frustum_half_width_sites.empty()) {
+        h.words("cull_frustum_half_width", c.ws_cull_frustum_half_width_sites);
+        h.u32(ws_cull_frustum_half_width(c));
+    }
     if (!c.netplay_local_viewport_width_sites.empty())
         h.words("local_viewport_width", c.netplay_local_viewport_width_sites);
 
@@ -2512,6 +2516,8 @@ GameConfig load_game_config(const fs::path& config_path_in) {
     uint32_t ws_cull_clip_edge_width = 0;
     std::vector<uint32_t> ws_cull_clip_width_load_sites;
     uint32_t ws_cull_clip_width = 0;
+    std::vector<uint32_t> ws_cull_frustum_half_width_sites;
+    uint32_t ws_cull_frustum_half_width = 0;
     std::vector<WidescreenCullKeepSite> ws_cull_keep_sites;
     std::vector<WidescreenSxyCullSite> ws_cull_sxy_sites;
     std::vector<WidescreenMaskedRejectSite> ws_cull_masked_reject_sites;
@@ -2571,6 +2577,16 @@ GameConfig load_game_config(const fs::path& config_path_in) {
                         "{}: [widescreen.cull] clip_width must be 1..2048",
                         config_path.string()));
                 ws_cull_clip_width = (uint32_t)width;
+            }
+            load_sites("frustum_half_width_sites", ws_cull_frustum_half_width_sites);
+            if (cull.contains("frustum_half_width")) {
+                const int64_t width = toml::find<int64_t>(cull, "frustum_half_width");
+                // A power of two (the sll form) whose square fits the lui form.
+                if (width < 2 || width > 32768 || (width & (width - 1)) != 0)
+                    throw std::runtime_error(fmt::format(
+                        "{}: [widescreen.cull] frustum_half_width must be a power "
+                        "of two in 2..32768", config_path.string()));
+                ws_cull_frustum_half_width = (uint32_t)width;
             }
             if (cull.contains("masked_reject")) {
                 std::set<uint32_t> seen;
@@ -3173,6 +3189,9 @@ GameConfig load_game_config(const fs::path& config_path_in) {
     loaded.ws_cull_clip_width_load_sites =
         std::move(ws_cull_clip_width_load_sites);
     loaded.ws_cull_clip_width = ws_cull_clip_width;
+    loaded.ws_cull_frustum_half_width_sites =
+        std::move(ws_cull_frustum_half_width_sites);
+    loaded.ws_cull_frustum_half_width = ws_cull_frustum_half_width;
     loaded.ws_cull_masked_reject_sites = std::move(ws_cull_masked_reject_sites);
     loaded.ws_cull_packed_x_sites = std::move(ws_cull_packed_x_sites);
     loaded.draw_distance_clamp_sites =

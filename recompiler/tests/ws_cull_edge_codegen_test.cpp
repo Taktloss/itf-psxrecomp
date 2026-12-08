@@ -827,6 +827,67 @@ clip_width = 512
     check(psx_ws_clip_width_value(256u, 512u, 85) == 256u, "interior width stays vanilla");
 }
 
+void frustum_half_width_constants() {
+    constexpr uint32_t kSll8 = 0x00031A00u;  // sll v1, v1, 8
+    constexpr uint32_t kSll7 = 0x000319C0u;  // sll v1, v1, 7
+    constexpr uint32_t kLui1 = 0x3C040001u;  // lui a0, 1
+    constexpr uint32_t kLui2 = 0x3C040002u;  // lui a0, 2
+    auto config = load(base_config() + R"toml(frustum_half_width_sites = ["0x80010030"]
+frustum_half_width = 256
+)toml");
+    check(config.ws_cull_frustum_half_width_sites ==
+              std::vector<uint32_t>({0x80010030u}),
+          "loader reads frustum_half_width_sites");
+    check(PSXRecompV4::ws_cull_frustum_half_width(config) == 256u,
+          "explicit frustum_half_width wins");
+    auto defaults = load(base_config());
+    check(defaults.ws_cull_frustum_half_width_sites.empty() &&
+              PSXRecompV4::ws_cull_frustum_half_width(defaults) == 0xA0u,
+          "frustum_half_width_sites default empty, half width screen_w_imms[0] / 2");
+    check(load_throws_with(base_config() + "frustum_half_width = 300\n",
+                           "frustum_half_width must be a power"),
+          "loader rejects a half width that is not a power of two");
+
+    const uint32_t plain_hash = PSXRecompV4::overlay_codegen_config_hash(defaults);
+    const auto empty = load(base_config() +
+                            "frustum_half_width_sites = []\nfrustum_half_width = 256\n");
+    check(plain_hash == PSXRecompV4::overlay_codegen_config_hash(empty),
+          "empty frustum_half_width_sites leave the overlay hash unchanged");
+    const auto with_sites = load(base_config() +
+                                 "frustum_half_width_sites = [\"0x80010030\"]\n");
+    const uint32_t sites_hash = PSXRecompV4::overlay_codegen_config_hash(with_sites);
+    check(plain_hash != sites_hash,
+          "frustum_half_width_sites enter the overlay hash when non-empty");
+    check(sites_hash != PSXRecompV4::overlay_codegen_config_hash(config),
+          "frustum_half_width enters the hash with its sites");
+
+    PSXRecomp::CodeGenConfig cg{};
+    cg.emit_comments = true;
+    cg.ws_cull_frustum_half_width_sites.insert(kBase);
+    cg.ws_cull_frustum_half_width = 256;
+    const auto sll = generate_first_instruction(kSll8, cg).full_code;
+    check(sll.find("cpu->gpr[3] = cpu->gpr[3] * psx_ws_frustum_half_width(256u);") !=
+              std::string::npos,
+          "sll by log2(w) routes through psx_ws_frustum_half_width");
+    const auto lui = generate_first_instruction(kLui1, cg).full_code;
+    check(lui.find("const uint32_t ws_fw = psx_ws_frustum_half_width(256u); "
+                   "cpu->gpr[4] = ws_fw * ws_fw;") != std::string::npos,
+          "lui of w*w>>16 becomes the squared widened half width");
+    check(exits_with_failure([&] { generate_first_instruction(kSll7, cg); }),
+          "a frustum site with another shift fails main-EXE generation");
+    check(exits_with_failure([&] { generate_first_instruction(kLui2, cg); }),
+          "a frustum site with another lui fails main-EXE generation");
+    check(exits_with_failure([&] { generate_first_instruction(kAddiuV0, cg); }),
+          "a frustum site holding another instruction fails main-EXE generation");
+    cg.overlay_mode = true;
+    check(generate_first_instruction(kSll7, cg).full_code.find(
+              "psx_ws_frustum_half_width") == std::string::npos,
+          "overlay variant at a frustum site stays vanilla");
+
+    check(psx_ws_frustum_half_width_value(256u, 0) == 256u, "half width identity at 4:3");
+    check(psx_ws_frustum_half_width_value(256u, 85) == 341u, "half width grows by the margin");
+}
+
 int main(int argc, char** argv) {
     g_self = argv[0];
     if (argc == 3 && std::string(argv[1]) == "--exit-probe") {
@@ -850,6 +911,7 @@ int main(int argc, char** argv) {
     bltz_precedence_with_auto_screen_x(false);
     bltz_precedence_with_auto_screen_x(true);
     clip_width_loads();
+    frustum_half_width_constants();
 
     if (g_exit_probe >= 0) return 3;  // no call had that probe index
     if (failures != 0) {

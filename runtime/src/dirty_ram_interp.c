@@ -1910,7 +1910,14 @@ static int exec_one_fetched_inner(CPUState *cpu, uint32_t pc, uint32_t insn,
         switch (fnt) {
         case 0x00: { /* SLL rd, rt, sh (also nop when all fields are 0) */
             uint32_t a = cpu->gpr[rt];
-            cpu->gpr[rd] = a << sh;
+            /* [widescreen.cull] frustum_half_width_sites: `sll rd, rt,
+             * log2(w)` multiplies by the half width w of a side-plane test;
+             * it becomes rt * (w + margin). Identity at 4:3. */
+            if (rd != 0 && psx_ws_is_cull_frustum_half_width_site(pc) &&
+                (1u << sh) == psx_ws_frustum_half_width_width())
+                cpu->gpr[rd] = a * psx_ws_frustum_half_width(1u << sh);
+            else
+                cpu->gpr[rd] = a << sh;
             psx_pgxp_alu(cpu, insn, cpu->gpr[rd], a, sh);
             cpu->gpr[0] = 0;
             return 0;
@@ -2531,7 +2538,14 @@ static int exec_one_fetched_inner(CPUState *cpu, uint32_t pc, uint32_t insn,
             cpu->gpr[rt] = (uint32_t)psx_ws_player_x_bound((int32_t)(imm << 16));
         else if (psx_ws_is_cull_screen_x_site(pc))
             cpu->gpr[rt] = psx_ws_cull_lui_hi(imm);
-        else
+        else if (psx_ws_is_cull_frustum_half_width_site(pc) &&
+                 (imm << 16) == psx_ws_frustum_half_width_width() *
+                                psx_ws_frustum_half_width_width()) {
+            /* [widescreen.cull] frustum_half_width_sites: `lui rt, w*w>>16`
+             * is the squared half width; it becomes (w + margin)^2. */
+            uint32_t w = psx_ws_frustum_half_width(psx_ws_frustum_half_width_width());
+            cpu->gpr[rt] = w * w;
+        } else
             cpu->gpr[rt] = imm << 16;
         psx_pgxp_alu(cpu, insn, cpu->gpr[rt], 0, 0);
         cpu->gpr[0] = 0;

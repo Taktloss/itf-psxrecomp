@@ -120,6 +120,16 @@ static inline uint32_t psx_ws_clip_width_value(uint32_t v, uint32_t w,
     return v;
 }
 
+/* Widened frustum half width ([widescreen.cull] frustum_half_width_sites). A
+ * visibility test that compares |H*x -+ w*z| against r*sqrt(H^2 + w^2) uses
+ * the half screen width `w` as a code constant (`sll rd, rt, log2(w)` and
+ * `lui rt, w*w >> 16`). The widened side planes need w + m. */
+static inline uint32_t psx_ws_frustum_half_width_value(uint32_t w, int32_t m)
+{
+    if (m <= 0) return w;
+    return (uint32_t)((int32_t)w + m);
+}
+
 /* Widened value of `lui rt, imm` when imm is a screen-X edge in pixels: a
  * right edge (imm > 0) moves right by m, a left edge (imm < 0) moves left by
  * m. `imm` is the 16-bit immediate as encoded. */

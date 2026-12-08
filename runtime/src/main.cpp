@@ -20509,6 +20509,10 @@ int main(int argc, char** argv) {
                 gc.ws_cull_clip_width_load_sites.data(),
                 (int)gc.ws_cull_clip_width_load_sites.size(),
                 PSXRecompV4::ws_cull_clip_width(gc));
+            gpu_ws_set_frustum_half_width_sites(
+                gc.ws_cull_frustum_half_width_sites.data(),
+                (int)gc.ws_cull_frustum_half_width_sites.size(),
+                PSXRecompV4::ws_cull_frustum_half_width(gc));
             {
                 std::vector<uint32_t> addresses, expected, results;
                 addresses.reserve(gc.ws_cull_keep_sites.size());

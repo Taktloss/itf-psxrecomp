@@ -355,6 +355,8 @@ void gpu_ws_set_clip_edge_x_load_sites(const uint32_t *sites, int nsites,
                                        uint32_t width);
 void gpu_ws_set_clip_width_load_sites(const uint32_t *sites, int nsites,
                                       uint32_t width);
+void gpu_ws_set_frustum_half_width_sites(const uint32_t *sites, int nsites,
+                                         uint32_t half_width);
 void gpu_ws_set_cull_keep_sites(const uint32_t *addresses,
                                 const uint32_t *expected,
                                 const uint32_t *results, int nsites);
@@ -422,6 +424,8 @@ int  psx_ws_is_cull_clip_edge_x_load_site(uint32_t pc);
 uint32_t psx_ws_clip_edge_width(void);
 int  psx_ws_is_cull_clip_width_load_site(uint32_t pc);
 uint32_t psx_ws_clip_width_width(void);
+int  psx_ws_is_cull_frustum_half_width_site(uint32_t pc);
+uint32_t psx_ws_frustum_half_width_width(void);
 uint32_t psx_ws_cull_keep_result(uint32_t vanilla, uint32_t forced);
 int psx_ws_cull_keep_site(uint32_t pc, uint32_t instr, uint32_t vanilla,
                           uint32_t *out);
@@ -483,6 +487,10 @@ uint32_t psx_ws_clip_edge_x(uint32_t v, uint32_t w);
  * (compared as OFX +- w/2) becomes w + 2*margin; other values and 4:3 are
  * unchanged (see ws_cull_edge.h). */
 uint32_t psx_ws_clip_width(uint32_t v, uint32_t w);
+/* [widescreen.cull] frustum_half_width_sites: the half screen width `w` of a
+ * side-plane visibility test becomes w + margin; 4:3 is unchanged (see
+ * ws_cull_edge.h). */
+uint32_t psx_ws_frustum_half_width(uint32_t w);
 /* [widescreen.cull] screen_x_sites on `lui`, `bltz` and `bgez`: a screen X kept
  * in the high half of a register. The edge `lui rt, W` becomes (W + margin)
  * << 16, the `bltz` is taken while SX < -margin and the `bgez` while

@@ -1564,6 +1564,14 @@ struct GameConfig {
     // [widescreen.cull] clip_width -- the full width such a load equals.
     // 0 = twice the first screen_w_imms entry (0x280 by default).
     uint32_t ws_cull_clip_width = 0;
+    // [widescreen.cull] frustum_half_width_sites -- `sll rd,rt,log2(w)` and
+    // `lui rt,(w*w)>>16` constants of a side-plane visibility test
+    // (|H*x -+ w*z| against r*sqrt(H^2 + w^2)). While revealed, w becomes
+    // w+margin. Empty by default; identity at 4:3; regen required.
+    std::vector<uint32_t> ws_cull_frustum_half_width_sites;
+    // [widescreen.cull] frustum_half_width -- that half width (power of two).
+    // 0 = half the first screen_w_imms entry (160 by default).
+    uint32_t ws_cull_frustum_half_width = 0;
     // Full-word-guarded BNE reg,zero rejects of packed-coordinate flags.
     // While wide, retain only the specified rejection axes; GPU scissoring
     // clips the expanded horizontal view. Identity at 4:3/menus/FMV.
@@ -1592,6 +1600,13 @@ inline uint32_t ws_cull_clip_edge_width(const GameConfig& c) {
 inline uint32_t ws_cull_clip_width(const GameConfig& c) {
     if (c.ws_cull_clip_width) return c.ws_cull_clip_width;
     return c.ws_cull_w_imms.empty() ? 0x280u : 2u * c.ws_cull_w_imms.front();
+}
+
+// Effective frustum_half_width: explicit value, else screen_w_imms[0] / 2,
+// else 160.
+inline uint32_t ws_cull_frustum_half_width(const GameConfig& c) {
+    if (c.ws_cull_frustum_half_width) return c.ws_cull_frustum_half_width;
+    return c.ws_cull_w_imms.empty() ? 0xA0u : c.ws_cull_w_imms.front() / 2u;
 }
 
 // UserSettings — the launcher-written, user-editable override layer.

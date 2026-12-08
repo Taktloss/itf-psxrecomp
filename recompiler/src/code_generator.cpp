@@ -1881,6 +1881,36 @@ std::string CodeGenerator::translate_instruction_core(uint32_t addr, uint32_t in
         // Overlay variant at the same address: leave nonmatching code unchanged.
     }
 
+    // Side-plane half width of a visibility test ([widescreen.cull]
+    // frustum_half_width_sites): the test compares |H*x -+ w*z| against
+    // r*sqrt(H^2 + w^2) with w as code constants. `sll rd,rt,log2(w)`
+    // becomes rt*(w+margin), `lui rt,(w*w)>>16` becomes (w+margin)^2.
+    // Identity at 4:3 (rt*w == rt<<log2(w) modulo 2^32).
+    if (config_.ws_cull_frustum_half_width_sites.count(addr)) {
+        const uint32_t w = config_.ws_cull_frustum_half_width;
+        if (opcode == 0x00 && (instr & 0x3Fu) == 0x00u && get_rd(instr) != 0 &&
+            (1u << ((instr >> 6) & 31u)) == w) {
+            return fmt::format("{} = {} * psx_ws_frustum_half_width({}u);"
+                               "  /* ws cull frustum half width (sll) */{}",
+                               reg_name(get_rd(instr)), reg_name(get_rt(instr)),
+                               w, comment);
+        }
+        if (opcode == 0x0F && get_rt(instr) != 0 &&
+            ((uint32_t)get_imm16_u(instr) << 16) == w * w) {
+            return fmt::format("{{ const uint32_t ws_fw = psx_ws_frustum_half_width({}u);"
+                               " {} = ws_fw * ws_fw; }}"
+                               "  /* ws cull frustum half width squared (lui) */{}",
+                               w, reg_name(get_rt(instr)), comment);
+        }
+        if (!config_.overlay_mode) {
+            fmt::print(stderr, "ERROR: [widescreen.cull] frustum_half_width site "
+                       "0x{:08X} is neither sll rd,rt,log2({}) nor lui rt,{}^2>>16 "
+                       "to a nonzero register (0x{:08X})\n", addr, w, w, instr);
+            std::exit(1);
+        }
+        // Overlay variant at the same address: leave nonmatching code unchanged.
+    }
+
     // Per-primitive X-reject bound load: `lw rt,off(rs)` reads the bound a
     // masked-u16 screen X is sltu-compared against. While the margins are
     // revealed the helper yields INT32_MAX (reject disabled; the wide-surface
@@ -4693,6 +4723,9 @@ void CodeGenerator::emit_runtime_externs(std::ostream& ss) const {
     // of every other title stay byte-identical.
     if (!config_.ws_cull_clip_width_load_sites.empty())
         ss << "extern uint32_t psx_ws_clip_width(uint32_t v, uint32_t w); /* ws cull centred width load (gpu.c) */\n";
+    // Same for frustum_half_width_sites.
+    if (!config_.ws_cull_frustum_half_width_sites.empty())
+        ss << "extern uint32_t psx_ws_frustum_half_width(uint32_t w);   /* ws cull frustum half width (gpu.c) */\n";
     // Only for a config that lists screen_x_sites, so the declarations of
     // every other title stay byte-identical.
     if (!config_.ws_cull_screen_x_sites.empty()) {

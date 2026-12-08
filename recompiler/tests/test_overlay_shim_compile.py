@@ -35,6 +35,7 @@ def main() -> int:
 extern int  psx_ws_cull_bgez(uint32_t v);
 extern uint32_t psx_ws_clip_edge_x(uint32_t v, uint32_t w);
 extern uint32_t psx_ws_clip_width(uint32_t v, uint32_t w);
+extern uint32_t psx_ws_frustum_half_width(uint32_t w);
 extern uint32_t psx_ws_cull_lui_hi(uint32_t imm);
 extern int  psx_ws_cull_bltz_hi(uint32_t v);
 extern int  psx_ws_cull_bgez_hi(uint32_t v);
@@ -52,6 +53,8 @@ void func_80010000(CPUState *cpu) {
     cpu->gpr[10] = psx_ws_clip_edge_x(cpu->gpr[11], 0x140u);
     /* [widescreen.cull] clip_width_load_sites: emitted in overlay code too. */
     cpu->gpr[14] = psx_ws_clip_width(cpu->gpr[15], 0x280u);
+    /* [widescreen.cull] frustum_half_width_sites: emitted in overlay code too. */
+    cpu->gpr[16] = cpu->gpr[17] * psx_ws_frustum_half_width(256u);
     /* [widescreen.cull] screen_x_sites on lui / bltz / bgez (a screen X in the
      * high half of a register): emitted in overlay code too. */
     cpu->gpr[22] = psx_ws_cull_lui_hi(0x0200u);
