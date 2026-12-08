@@ -325,6 +325,10 @@ if(BUILD_TESTING)
     # mips_decoder.h is a thin wrapper over the shared MIPS decoder core.
     target_link_libraries(disasm_test PRIVATE mips-recomp-core::core)
     add_test(NAME disasm_test COMMAND disasm_test)
+    # Graphics presets file (graphics_presets.h): the in-game Preset row.
+    add_executable(graphics_presets_test tests/test_graphics_presets.cpp src/graphics_presets.cpp)
+    target_include_directories(graphics_presets_test PRIVATE include ../recompiler/lib/toml11)
+    add_test(NAME graphics_presets_test COMMAND graphics_presets_test)
     add_executable(local_mouse_policy_test
         tests/test_local_mouse_policy.cpp src/local_mouse_policy.cpp)
     target_include_directories(local_mouse_policy_test PRIVATE include src)

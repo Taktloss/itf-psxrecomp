@@ -188,6 +188,7 @@ extern "C" uint32_t g_guest_last_store_addr, g_guest_last_store_val;
 #include "psx_disc_tray.h"
 #include "psx_runtime_menu.h"
 #include "psx_host_menu.h"
+#include "graphics_presets.h"  /* graphics_presets.toml: the menu's Preset row */
 #include "psx_menu_host.h"     /* optional in-game menu hooks (P1 pause, ...) */    /* configurable keyboard->DualShock keybinds (keybinds.ini) */
 #include "psx_window_icon.h"
 
@@ -18922,11 +18923,69 @@ std::atomic<int> g_ovl_look_pending[kOvlLookLast + 1];
  * provider may read rows on its draw thread. */
 std::atomic<int> g_ovl_look_now[kOvlLookLast + 1];
 std::atomic<bool> g_ovl_look_posted_init{false};
+/* ---- Graphics presets (graphics_presets.h): one menu row ----------------
+ * The title's graphics_presets.toml next to settings.toml, loaded once per
+ * process (the menu holds its labels). Choosing a preset posts every row it
+ * names as if each had been changed, and saves its other keys; the row reads
+ * the preset that matches the saved settings, or count (custom). */
+std::vector<GraphicsPreset> g_gfx_presets;
+bool g_gfx_presets_loaded = false;
+std::atomic<int> g_ovl_preset_posted{-1};
+std::atomic<int> g_ovl_preset_pending{-1};
+std::atomic<int> g_ovl_preset_now{-1};
+void gfx_presets_load_once(void) {
+    if (g_gfx_presets_loaded) return;
+    g_gfx_presets_loaded = true;
+    const std::filesystem::path path = g_overlay_settings_path.empty()
+        ? std::filesystem::path("graphics_presets.toml")
+        : g_overlay_settings_path.parent_path() / "graphics_presets.toml";
+    std::string error;
+    g_gfx_presets = graphics_presets_load(path.string(), &error);
+    if (!error.empty())
+        std::fprintf(stderr, "psxrecomp: graphics presets not loaded: %s\n", error.c_str());
+    else if (!g_gfx_presets.empty())
+        std::fprintf(stdout, "psxrecomp: graphics presets: %zu\n", g_gfx_presets.size());
+}
+/* The preset whose every value the saved settings hold, else count. */
+int gfx_preset_match(const PSXRecompV4::UserSettings& us) {
+    const int m = graphics_presets_match(g_gfx_presets, [&](const std::string& k, std::string* v) {
+        const auto it = us.extra_player_settings.find(k);
+        if (it == us.extra_player_settings.end()) return false;
+        *v = it->second;
+        return true;
+    });
+    return m >= 0 ? m : (int)g_gfx_presets.size();
+}
+/* The look row a preset key drives, and the row value it names (-1: none). */
+int gfx_preset_row(const std::string& key, const std::string& value, int* index) {
+    for (int s = 0; s <= kOvlLookLast; ++s) {
+        const OvlLookRow* row = ovl_look_row(s);
+        if (!row || key != row->id) continue;
+        for (int i = 0; i < row->n; ++i)
+            if (value == row->values[i]) { *index = i; return s; }
+        return -1;
+    }
+    return -1;
+}
 void ovl_look_posted_reset(void) {
     for (auto& v : g_ovl_look_posted) v = -1;
     for (auto& v : g_ovl_look_pending) v = -1;
     for (auto& v : g_ovl_look_now) v = -1;
+    g_ovl_preset_posted = -1;
+    g_ovl_preset_pending = -1;
+    g_ovl_preset_now = -1;
+    gfx_presets_load_once();
+    if (!g_gfx_presets.empty() && !g_overlay_settings_path.empty()) {
+        try {
+            g_ovl_preset_now = gfx_preset_match(PSXRecompV4::load_user_settings(g_overlay_settings_path));
+        } catch (...) {
+        }
+    }
     g_ovl_look_posted_init = true;
+}
+int mh_preset_count(void) { return (int)g_gfx_presets.size(); }
+const char* mh_preset_label(int i) {
+    return i >= 0 && i < (int)g_gfx_presets.size() ? g_gfx_presets[(size_t)i].label.c_str() : nullptr;
 }
 /* Main thread: the session's value of a row, from what the renderer and the
  * player's requests hold now. */
@@ -18979,7 +19038,34 @@ int ovl_look_set(int setting, int value) {
         (!row->live || setting == PSX_MENU_SESSION_INTERNAL_RESOLUTION)) return 0;
     g_ovl_look_posted[setting] = value;
     g_ovl_look_pending[setting] = value;
+    g_ovl_preset_posted = -1;  /* the Preset row follows the saved match */
     return row->live ? 1 : PSX_MENU_SESSION_AT_RESTART;
+}
+int ovl_preset_get(int* out) {
+    if (!g_ovl_look_posted_init || g_gfx_presets.empty()) return 0;
+    const int posted = g_ovl_preset_posted.load();
+    const int now = g_ovl_preset_now.load();
+    *out = posted >= 0 ? posted : now >= 0 ? now : (int)g_gfx_presets.size();
+    return 1;
+}
+/* Draw thread: post a preset. Its rows show their new values at once; a
+ * change to a restart-only row (PGXP, CRT filter) waits for the restart. */
+int ovl_preset_set(int value) {
+    if (!g_ovl_look_posted_init || value < 0 || value >= (int)g_gfx_presets.size()) return 0;
+    if (psx_netplay_active()) return 0;
+    bool restart = false;
+    for (const auto& kv : g_gfx_presets[(size_t)value].values) {
+        int index = -1;
+        const int s = gfx_preset_row(kv.first, kv.second, &index);
+        if (s < 0) continue;
+        const int posted = g_ovl_look_posted[s].load();
+        const int before = posted >= 0 ? posted : g_ovl_look_now[s].load();
+        if (!ovl_look_row(s)->live && before != index) restart = true;
+        g_ovl_look_posted[s] = index;
+    }
+    g_ovl_preset_posted = value;
+    g_ovl_preset_pending = value;
+    return restart ? PSX_MENU_SESSION_AT_RESTART : 1;
 }
 /* Main thread: save one row into settings.toml as the launcher would. */
 void ovl_look_save(PSXRecompV4::UserSettings& us, int setting, int value) {
@@ -19014,6 +19100,8 @@ void ovl_look_service(void) {
         pending[s] = g_ovl_look_pending[s].exchange(-1);
         if (pending[s] >= 0 && ovl_look_row(s)) any = true;
     }
+    const int preset = g_ovl_preset_pending.exchange(-1);
+    if (preset >= 0 && preset < (int)g_gfx_presets.size()) any = true;
     if (!any) { ovl_look_publish(); return; }
     PSXRecompV4::UserSettings us;
     bool loaded = false;
@@ -19024,8 +19112,19 @@ void ovl_look_service(void) {
         } catch (...) {
         }
     }
+    /* A preset: its rows become pending changes (saved and applied like a
+     * row change), every other key is saved as it is. */
+    if (preset >= 0 && preset < (int)g_gfx_presets.size()) {
+        for (const auto& kv : g_gfx_presets[(size_t)preset].values) {
+            int index = -1;
+            const int s = gfx_preset_row(kv.first, kv.second, &index);
+            if (s >= 0) pending[s] = index;
+            else us.extra_player_settings[kv.first] = kv.second;
+        }
+    }
     for (int s = 0; s <= kOvlLookLast; ++s)
         if (pending[s] >= 0 && ovl_look_row(s)) ovl_look_save(us, s, pending[s]);
+    if (!g_gfx_presets.empty()) g_ovl_preset_now = gfx_preset_match(us);
     if (loaded) (void)PSXRecompV4::save_user_settings(g_overlay_settings_path, us);
     /* The player's settings as saved now; this session's requests follow
      * them (as at a session start). */
@@ -19085,6 +19184,7 @@ int mh_session_enabled(int setting) {
     case PSX_MENU_SESSION_TEXTURE_FILTERING:
     case PSX_MENU_SESSION_DITHERING:
     case PSX_MENU_SESSION_POST_SHADER: return ovl_look_catalog_available(setting) ? 1 : 0;
+    case PSX_MENU_SESSION_PRESET: return !g_gfx_presets.empty() && !psx_netplay_active();
     }
     return 0;
 }
@@ -19107,6 +19207,7 @@ int mh_session_get(int setting, int* out) {
         return 1;
     }
     }
+    if (setting == PSX_MENU_SESSION_PRESET) return ovl_preset_get(out);
     if (ovl_look_row(setting)) return ovl_look_get(setting, out);
     return 0;
 }
@@ -19134,6 +19235,7 @@ int mh_session_set(int setting, int value) {
         g_ovl_restart_cold = 1;
         return 1;
     }
+    if (setting == PSX_MENU_SESSION_PRESET) return ovl_preset_set(value);
     if (ovl_look_row(setting)) return ovl_look_set(setting, value);
     return 0;
 }
@@ -19203,6 +19305,7 @@ PsxMenuHost g_menu_host = {
     0,
     mh_state_slot_count, mh_state_available, mh_state_info, mh_state_thumb, mh_state_save, mh_state_load,
     mh_session_get, mh_session_set, mh_session_enabled,
+    mh_preset_count, mh_preset_label,
 };
 
 int ovl_sink(const void* ev, void*) { return g_ovl && g_ovl->event ? g_ovl->event(g_ovl->ctx, ev) : 0; }

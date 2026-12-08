@@ -59,6 +59,12 @@ enum { PSX_MENU_SESSION_RESTART_GAME = 5,
  * 2 sharpen (RCAS); live. A custom .pfx chain reads as 0 here. */
 #define PSX_MENU_HOST_HAS_POST_SHADER_ROW 1
 enum { PSX_MENU_SESSION_POST_SHADER = 15 };
+/* Graphics presets (graphics_presets.h, PsxMenuHost.preset_*): 0..count-1
+ * chooses a preset; get answers count when none matches the current values
+ * (custom). A preset that changes PGXP or the CRT filter returns
+ * PSX_MENU_SESSION_AT_RESTART. */
+#define PSX_MENU_HOST_HAS_PRESETS 1
+enum { PSX_MENU_SESSION_PRESET = 16 };
 #define PSX_MENU_SESSION_AT_RESTART 2
 
 /* request_exit */
@@ -140,6 +146,11 @@ typedef struct PsxMenuHost {
     int  (*session_get)(int setting, int *value_out);
     int  (*session_set)(int setting, int value);
     int  (*session_enabled)(int setting);
+    /* Graphics presets (PSX_MENU_HOST_HAS_PRESETS, appended): the title's
+     * graphics_presets.toml. count is 0 without one; label is the shown
+     * name of 0..count-1, NULL otherwise. Fixed for the session. */
+    int  (*preset_count)(void);
+    const char *(*preset_label)(int index);
 } PsxMenuHost;
 
 typedef struct PsxMenuProvider {
