@@ -50,6 +50,10 @@ int gpu_display_is_depth24(void){return test_depth24;}
 void gpu_get_display_info(GpuDisplayInfo *out){memset(out,0,sizeof(*out));out->width=320;out->height=240;out->depth24=test_depth24;}
 static int test_backdrop_phase, test_flat_backdrop;
 int psx_ws_prim_in_backdrop(void){return test_backdrop_phase;}
+/* [video] backdrop stretch (defined by gpu_gl_renderer.c in the runtime): the
+ * production defaults, feature on, automatic factor. */
+int g_ws_bd_stretch_on=1;
+int g_ws_bd_stretch_pct=0;
 int gpu_ws_nw_flat_backdrop_enabled(void){return test_flat_backdrop;}
 static int test_background_full_composite;
 int gpu_ws_background_requires_full_composite(void){return test_background_full_composite;}

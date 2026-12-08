@@ -78,7 +78,8 @@ def main():
         (dest / "receipt.json").write_text(json.dumps(receipt, indent=2), encoding="utf-8")
         return r
 
-    includes = ["-I", framework / "runtime/include", "-I", framework / "runtime/src"]
+    includes = ["-I", framework / "runtime/include", "-I", framework / "runtime/src",
+                "-I", framework / "external/shared-cores/recomp-presentation-core/include"]
     for d in sdl_includes:
         includes += ["-I", d]
     src = framework / "runtime/src"
@@ -87,12 +88,17 @@ def main():
     sources = [("probe", fixture), ("sw", src / "gpu_sw_renderer.c"),
                ("rp", src / "render_pass_plan.c"),
                ("xr", src / "psx_openxr.c"), ("rth", src / "render_thread.c"), ("pth", src / "present_thread.c"),
-               ("facade", src / "gpu_render.c"), ("fg", src / "frame_gen.c")]
+               ("facade", src / "gpu_render.c")]
+    # Legacy frame generation (frame_gen.c) was retired; older trees still link it.
+    if (src / "frame_gen.c").exists():
+        sources.append(("fg", src / "frame_gen.c"))
     sections = [] if platform.system() == "Darwin" else ["-ffunction-sections", "-fdata-sections"]
     # MinGW's PE linker reports undefined references from sections it later
     # collects, so there LTO drops them first (as run_gl_scale_invariance.py).
     if WINDOWS:
         sections.append("-flto")
+    # Weak doubles for runtime hooks outside the renderer (no capture, ...).
+    sources.append(("doubles", framework / "runtime/tests/gl_fixture_runtime_doubles.c"))
     objs = []
     # The renderer calls the in-game overlay hook (host_overlay.c) at present.
     if (src / "host_overlay.c").exists():

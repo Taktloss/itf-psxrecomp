@@ -10,8 +10,10 @@
  *     0x80 modulation, whose output is 5-bit exact)
  *   - flat polygon, flat line, flat rect, raw-texture polygon,
  *     textured rectangle (modulated or not) ...... never dithered
- * With the bit clear nothing is dithered, and "off" is the true-colour
- * output whatever the bit. Each eligible case is compared against "off"
+ * With the bit clear nothing is dithered: the true colour is cut to 5 bits
+ * as the PS1 does (u_accurate, PSX_GL_QUANTIZE_UNDITHERED), so each channel
+ * is the "off" value or one step below it, and both dithering modes give the
+ * same pixels. "off" is the true-colour output whatever the bit. Each eligible case is compared against "off"
  * region by region in the native VRAM.
  * The default "on" puts the pattern on the native VRAM grid: the native VRAM
  * at 4x, stepped by dynamic resolution, equals 1x (no guest-visible change
@@ -146,10 +148,23 @@ int main(void) {
     scene(0, 0); Shot off0 = shot(); memcpy(ref, nat, sizeof ref);
     scene(1, 0); Shot off1 = shot();
     check(same(off0, off1), "off: dither bit changes nothing");
+    Shot clear1 = {0, 0, 0};
     for (int mode = 1; mode <= 2; mode++) {
         gl_renderer_set_dithering(mode);
         scene(0, 0); Shot clear = shot();
-        check(same(off0, clear), "bit clear: nothing is dithered");
+        /* Not dithered, but truncated to 5 bits (the PS1's >>3) where "off"
+         * keeps the true colour and the readback rounds. */
+        long trunc = 0, wrong = 0;
+        for (int i = 0; i < 1024 * 512; i++)
+            for (int c = 0; c < 15; c += 5) {
+                const int a = (ref[i] >> c) & 31, b = (nat[i] >> c) & 31;
+                trunc += b == a - 1;
+                wrong += b != a && b != a - 1;
+            }
+        printf("mode=%d bit clear: channels one step below off=%ld other=%ld\n", mode, trunc, wrong);
+        check(wrong == 0, "bit clear: nothing is dithered, only truncated to 5 bits");
+        if (mode == 1) clear1 = clear;
+        else check(same(clear1, clear), "bit clear: the dither mode changes nothing");
         scene(1, 0); Shot on = shot();
         memcpy(dith, nat, sizeof dith);
         check(on.wide != off0.wide, "native-wide margin dithers too");

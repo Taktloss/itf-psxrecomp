@@ -322,6 +322,8 @@ if(BUILD_TESTING)
     add_executable(disasm_test tests/test_disasm.cpp src/disasm_shim.cpp
         ../recompiler/src/mips_decoder.cpp)
     target_include_directories(disasm_test PRIVATE include ../recompiler/include)
+    # mips_decoder.h is a thin wrapper over the shared MIPS decoder core.
+    target_link_libraries(disasm_test PRIVATE mips-recomp-core::core)
     add_test(NAME disasm_test COMMAND disasm_test)
     add_executable(local_mouse_policy_test
         tests/test_local_mouse_policy.cpp src/local_mouse_policy.cpp)
@@ -951,7 +953,15 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     else()
         message(STATUS "gl_scale_invariance_test: not registered (needs macOS, Linux or MinGW, Python 3 and SDL3)")
     endif()
-    if(Python3_Interpreter_FOUND AND TARGET SDL3::SDL3-static)
+    # The fixtures link SDL3 statically where this tree fetched it, else the
+    # system SDL3 (a distribution package ships only the shared library).
+    unset(_gl_fixture_sdl)
+    if(TARGET SDL3::SDL3-static)
+        set(_gl_fixture_sdl SDL3::SDL3-static)
+    elseif(TARGET SDL3::SDL3)
+        set(_gl_fixture_sdl SDL3::SDL3)
+    endif()
+    if(Python3_Interpreter_FOUND AND _gl_fixture_sdl)
         find_program(_vk_depth24_glslc NAMES glslc
             HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin")
         if(_vk_sync_test_include AND _vk_depth24_glslc AND NOT APPLE
@@ -962,7 +972,7 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
                     --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vk_depth24_authority.c"
                     --cc "${CMAKE_C_COMPILER}"
                     --sdl-include "$<TARGET_PROPERTY:SDL3::Headers,INTERFACE_INCLUDE_DIRECTORIES>"
-                    --sdl-library "$<TARGET_FILE:SDL3::SDL3-static>"
+                    --sdl-library "$<TARGET_FILE:${_gl_fixture_sdl}>"
                     --vulkan-include "${_vk_sync_test_include}"
                     --glslc "${_vk_depth24_glslc}"
                     --output "${CMAKE_CURRENT_BINARY_DIR}/vk-depth24-results")
@@ -976,7 +986,7 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
                     --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gl_depth_clear.c"
                     --cc "${CMAKE_C_COMPILER}"
                     --sdl-include "$<TARGET_PROPERTY:SDL3::Headers,INTERFACE_INCLUDE_DIRECTORIES>"
-                    --sdl-library "$<TARGET_FILE:SDL3::SDL3-static>"
+                    --sdl-library "$<TARGET_FILE:${_gl_fixture_sdl}>"
                     --output "${CMAKE_CURRENT_BINARY_DIR}/gl-depth-clear-${_depth_window}")
             set_tests_properties(gl_depth_clear_${_depth_window}_test PROPERTIES
                 LABELS "gpu;opengl;hardware"
@@ -988,7 +998,7 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
                 --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gl_texture_filter.c"
                 --cc "${CMAKE_C_COMPILER}"
                 --sdl-include "$<TARGET_PROPERTY:SDL3::Headers,INTERFACE_INCLUDE_DIRECTORIES>"
-                --sdl-library "$<TARGET_FILE:SDL3::SDL3-static>"
+                --sdl-library "$<TARGET_FILE:${_gl_fixture_sdl}>"
                 --output "${CMAKE_CURRENT_BINARY_DIR}/gl-filter-results")
         set_tests_properties(gl_texture_filter_test PROPERTIES LABELS "gpu;opengl;hardware" TIMEOUT 180)
         add_test(NAME gl_post_aa_test
@@ -997,7 +1007,7 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
                 --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gl_post_aa.c"
                 --cc "${CMAKE_C_COMPILER}"
                 --sdl-include "$<TARGET_PROPERTY:SDL3::Headers,INTERFACE_INCLUDE_DIRECTORIES>"
-                --sdl-library "$<TARGET_FILE:SDL3::SDL3-static>"
+                --sdl-library "$<TARGET_FILE:${_gl_fixture_sdl}>"
                 --output "${CMAKE_CURRENT_BINARY_DIR}/gl-post-aa-results")
         set_tests_properties(gl_post_aa_test PROPERTIES
             LABELS "gpu;opengl;hardware" TIMEOUT 180 SKIP_RETURN_CODE 77)
@@ -1007,7 +1017,7 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
                 --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gl_bloom.c"
                 --cc "${CMAKE_C_COMPILER}"
                 --sdl-include "$<TARGET_PROPERTY:SDL3::Headers,INTERFACE_INCLUDE_DIRECTORIES>"
-                --sdl-library "$<TARGET_FILE:SDL3::SDL3-static>"
+                --sdl-library "$<TARGET_FILE:${_gl_fixture_sdl}>"
                 --output "${CMAKE_CURRENT_BINARY_DIR}/gl-bloom-results")
         set_tests_properties(gl_bloom_test PROPERTIES
             LABELS "gpu;opengl;hardware" TIMEOUT 180 SKIP_RETURN_CODE 77)
@@ -1019,7 +1029,7 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
                 --webp-include "$<TARGET_PROPERTY:psx_texture_image_decode,PSX_WEBP_INCLUDE_DIR>"
                 --webp-decoder "$<TARGET_FILE:webpdecoder>"
                 --sdl-include "$<TARGET_PROPERTY:SDL3::Headers,INTERFACE_INCLUDE_DIRECTORIES>"
-                --sdl-library "$<TARGET_FILE:SDL3::SDL3-static>"
+                --sdl-library "$<TARGET_FILE:${_gl_fixture_sdl}>"
                 --output "${CMAKE_CURRENT_BINARY_DIR}/gl-hd-texture-results")
         set_tests_properties(gl_hd_texture_pack_test PROPERTIES LABELS "gpu;opengl;hardware" TIMEOUT 180)
         # [video] fmv_chroma_smoothing: 24-bit presents lose their 2x2 chroma
@@ -1030,7 +1040,7 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
                 --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gl_fmv_chroma.c"
                 --cc "${CMAKE_C_COMPILER}"
                 --sdl-include "$<TARGET_PROPERTY:SDL3::Headers,INTERFACE_INCLUDE_DIRECTORIES>"
-                --sdl-library "$<TARGET_FILE:SDL3::SDL3-static>"
+                --sdl-library "$<TARGET_FILE:${_gl_fixture_sdl}>"
                 --output "${CMAKE_CURRENT_BINARY_DIR}/gl-fmv-chroma-results")
         set_tests_properties(gl_fmv_chroma_test PROPERTIES
             LABELS "gpu;opengl;hardware" TIMEOUT 180 SKIP_RETURN_CODE 77)
@@ -1042,7 +1052,7 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
                 --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gl_present_ring_restart.c"
                 --cc "${CMAKE_C_COMPILER}"
                 --sdl-include "$<TARGET_PROPERTY:SDL3::Headers,INTERFACE_INCLUDE_DIRECTORIES>"
-                --sdl-library "$<TARGET_FILE:SDL3::SDL3-static>"
+                --sdl-library "$<TARGET_FILE:${_gl_fixture_sdl}>"
                 --output "${CMAKE_CURRENT_BINARY_DIR}/gl-present-ring-restart-results")
         set_tests_properties(gl_present_ring_restart_test PROPERTIES
             LABELS "gpu;opengl;hardware" TIMEOUT 180 SKIP_RETURN_CODE 77)

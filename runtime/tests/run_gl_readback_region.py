@@ -56,6 +56,7 @@ def main():
     if args.gl_source:
         shutil.copyfile(args.gl_source, dest / "gpu_gl_renderer.c")
     includes = ["-I", str(dest), "-I", str(framework / "runtime/include"),
+                "-I", str(framework / "external/shared-cores/recomp-presentation-core/include"),
                 "-I", str(framework / "runtime/src"), "-I", str(sdl_include)]
     receipt = []
 

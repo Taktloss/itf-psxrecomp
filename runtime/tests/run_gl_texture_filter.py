@@ -37,7 +37,8 @@ def main():
         print(r.stdout,r.stderr[-4000:],flush=True)
         if r.returncode: raise subprocess.CalledProcessError(r.returncode,command)
     flags=['-std=gnu11','-O'+args.optimization,'-DPSX_SDL3=1',*([] if args.debug_tools else ['-DPSX_NO_DEBUG_TOOLS=1']),
-           '-ffunction-sections','-fdata-sections','-I',fw/'runtime/include','-I',fw/'runtime/src']
+           '-ffunction-sections','-fdata-sections','-I',fw/'runtime/include','-I',fw/'runtime/src',
+           '-I',fw/'external/shared-cores/recomp-presentation-core/include']
     # MinGW reports undefined symbols even from sections it would discard.
     # Match the other standalone GL runners: eliminate them before PE linking.
     if platform.system()=='Windows': flags.append('-flto')
@@ -54,6 +55,8 @@ def main():
         sources.append(('pth',fw/'runtime/src/present_thread.c'))
     if (fw/'runtime/src/frame_gen.c').exists():
         sources.append(('fg',fw/'runtime/src/frame_gen.c'))
+    # Weak doubles for runtime hooks outside the renderer (no capture, ...).
+    sources.append(('doubles',fw/'runtime/tests/gl_fixture_runtime_doubles.c'))
     objects=[]
     # The renderer calls the in-game overlay hook (host_overlay.c) at present.
     if (fw/'runtime/src' / "host_overlay.c").exists():

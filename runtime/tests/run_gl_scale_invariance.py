@@ -123,7 +123,8 @@ def main():
         (dest / "receipt.json").write_text(json.dumps(receipt, indent=2), encoding="utf-8")
         return r
 
-    includes = ["-I", framework / "runtime/include", "-I", framework / "runtime/src"]
+    includes = ["-I", framework / "runtime/include", "-I", framework / "runtime/src",
+                "-I", framework / "external/shared-cores/recomp-presentation-core/include"]
     for d in sdl_includes:
         includes += ["-I", d]
     # The fixture #includes gpu_gl_renderer.c; these are the other runtime
@@ -154,6 +155,8 @@ def main():
     passes = "uint32_t gl_renderer_pass_unavailable(void)" in renderer
     if passes:
         sections.append("-DPSX_TEST_RENDER_PASSES=1")
+    # Weak doubles for runtime hooks outside the renderer (no capture, ...).
+    sources.append(("doubles", framework / "runtime/tests/gl_fixture_runtime_doubles.c"))
     objs = []
     # The renderer calls the in-game overlay hook (host_overlay.c) at present.
     if (framework / "runtime/src" / "host_overlay.c").exists():
