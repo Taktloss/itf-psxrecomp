@@ -34,16 +34,27 @@ require("internal_resolution" not in ls_get and "supersample" not in ls_get,
         "settings_get hands the Settings view no internal resolution")
 print("menu launcher callbacks: draw-thread safe PASS")
 
-# The provider may run on the draw thread. Absent mod rows cannot post fake
-# edits/restarts, and capability discovery must stay in main-thread startup.
-cap = function_body(source, "void ovl_look_catalog_snapshot(void)")
-require("feature_get" in cap and "feature_option_get" in cap,
-        "look capabilities require the actual catalog feature and option")
+# The provider may run on the draw thread. The look rows are player settings
+# (the enhancement mods they once drove are retired): get/set read only what
+# the main thread published and post changes; ovl_look_service (main thread)
+# saves, resolves and applies them.
 for sig in ("int ovl_look_get(int setting, int* out)",
             "int ovl_look_set(int setting, int value)",
             "int mh_session_enabled(int setting)"):
     body = function_body(source, sig)
     require("ovl_look_catalog_available(setting)" in body,
-            f"{sig}: missing catalog capability refusal")
-    require("ovl_look_catalog_snapshot" not in body and "ovl_look_posted_reset" not in body,
-            f"{sig}: draw thread must not inspect mutable catalog state")
+            f"{sig}: missing row capability refusal")
+    for name in ("ovl_look_posted_reset", "ovl_look_current", "ovl_look_publish",
+                 "session_host_look", "psx_host_enh_", "save_user_settings"):
+        require(name not in body, f"{sig}: draw thread must not call {name}")
+for sig in ("int ovl_look_get(int setting, int* out)",
+            "int ovl_look_set(int setting, int value)"):
+    body = function_body(source, sig)
+    m = WRITE.search(body)
+    require(m is None or m.group(0).startswith(("g_ovl_look_posted", "g_ovl_look_pending")),
+            f"{sig}: writes runtime state ({m.group(0) if m else ''})")
+svc = function_body(source, "void ovl_look_service(void)")
+require("save_user_settings" in svc and "session_host_look(" in svc and
+        "ovl_look_publish()" in svc,
+        "the main thread saves, applies and publishes the look rows")
+print("menu look rows: player settings, draw-thread safe PASS")

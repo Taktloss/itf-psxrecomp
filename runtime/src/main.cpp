@@ -11761,7 +11761,7 @@ static void dynres_setup(void) {
  * resolved at the renderer setup after start_mod_session. The Rewind settings
  * are taken here as well and armed when the session's machine is configured
  * (psx_rewind_configure). */
-static void session_host_look(void) {
+static void session_host_look(bool quiet = false) {
     PsxHostEnhRequests req;
     psx_host_enh_requests(&req);
     const PsxHostLook look = psx_host_enh_resolve(&g_title_look, &req);
@@ -11781,7 +11781,7 @@ static void session_host_look(void) {
     g_rewind_depth = req.rewind ? req.rewind_depth : PSX_HOST_ENH_REWIND_DEPTH_DEFAULT;
     g_rewind_interval = req.rewind ? req.rewind_interval
                                    : PSX_HOST_ENH_REWIND_INTERVAL_DEFAULT;
-    if (req.crt || req.image || req.audio == 1 || req.rewind)
+    if (!quiet && (req.crt || req.image || req.audio == 1 || req.rewind))
         std::fprintf(stdout, "psxrecomp: player settings:%s%s%s%s\n",
                      req.crt ? " CRT filter" : "", req.image ? " Image filtering" : "",
                      req.audio == 1 ? " Enhanced audio" : "", req.rewind ? " Rewind" : "");
@@ -18874,147 +18874,180 @@ std::atomic<int> g_ovl_sess_scale{0}, g_ovl_sess_volume{-1}, g_ovl_sess_port{-1}
     g_ovl_sess_reinsert{0};
 /* Restart game: the next relaunch is a cold boot. */
 std::atomic<int> g_ovl_restart_cold{0};
-/* The look rows. Each is one mod feature or option, or one runtime [video]
- * setting; every change is saved (mods/state.toml, settings.toml) as the
- * launcher would save it. A row answers its posted value until the session
- * ends, so a change that waits for the restart does not jump back. */
-struct OvlLookRow { const char* p; const char* f; const char* o; const char* const* values; int n; };
+/* The look rows. They are the player's settings (settings.toml [video],
+ * host_enhancements.h), as the launcher's Display page writes them; the
+ * enhancement mods these rows once drove are retired (mod_runtime.cpp,
+ * kFormerSettingMods), so a mod-catalog lookup left every row Unavailable.
+ * Each change is saved like the launcher saves it. Smoothing, texture
+ * filtering, scanlines, internal resolution, antialiasing and dithering apply
+ * live; CRT filter and PGXP at the menu's quick restart. A row answers its
+ * posted value until the session ends, so a change that waits for the restart
+ * does not jump back. */
+struct OvlLookRow { const char* id; const char* const* values; int n; bool live; };
 const char* const kOvlIres[] = {"1x", "2x", "3x", "4x", "5x", "6x", "8x"};
-const char* const kOvlOnOff[] = {"off", "on"};
-const char* const kOvlSmooth[] = {"default", "smooth", "sharp"};
+const char* const kOvlBool[] = {"false", "true"};
+const char* const kOvlCrt[] = {"raw", "crt"};
+/* "default" removes the player's value: the title's baseline stands. */
+const char* const kOvlSmooth[] = {"default", "true", "false"};
 const char* const kOvlTexture[] = {"default", "nearest", "bilinear", "xbr"};
-const char* const kOvlPgxp = "psx.enhancement.pgxp";
-const char* const kOvlCrt = "psx.enhancement.crt-filter";
-const char* const kOvlImage = "psx.enhancement.image-filtering";
-const char* const kOvlIresPkg = "psx.enhancement.internal-resolution";
+const char* const kOvlAa[] = {"off", "fxaa", "fxaa_hq"};
+const char* const kOvlDither[] = {"off", "on", "fine"};
 const OvlLookRow* ovl_look_row(int setting) {
     static const OvlLookRow rows[] = {
-        {kOvlIresPkg, "internal-resolution", "resolution", kOvlIres, 7},
-        {kOvlPgxp, "pgxp", nullptr, nullptr, 2},
-        {kOvlCrt, "crt-filter", nullptr, nullptr, 2},
-        {nullptr, nullptr, nullptr, nullptr, 3},  /* antialiasing: runtime */
-        {kOvlCrt, "crt-filter", "scanlines", kOvlOnOff, 2},
-        {kOvlImage, "image-filtering", "smoothing", kOvlSmooth, 3},
-        {kOvlImage, "image-filtering", "texture_filtering", kOvlTexture, 4},
+        {"video.internal_resolution", kOvlIres, 7, true},
+        {"video.perspective_texturing", kOvlBool, 2, false},  /* PGXP, see ovl_look_save */
+        {"video.crt_filter", kOvlCrt, 2, false},
+        {"video.antialiasing_mode", kOvlAa, 3, true},
+        {"video.scanlines", kOvlBool, 2, true},
+        {"video.antialiasing", kOvlSmooth, 3, true},
+        {"video.texture_filtering", kOvlTexture, 4, true},
+        {"video.dithering", kOvlDither, 3, true},
     };
-    if (setting < PSX_MENU_SESSION_INTERNAL_RESOLUTION || setting > PSX_MENU_SESSION_TEXTURE_FILTERING)
+    if (setting < PSX_MENU_SESSION_INTERNAL_RESOLUTION || setting > PSX_MENU_SESSION_DITHERING)
         return nullptr;
     return &rows[setting - PSX_MENU_SESSION_INTERNAL_RESOLUTION];
 }
-// Catalog shape is fixed for a session. Publish capabilities on the main
-// thread rather than traversing mutable mod state from the provider thread.
-std::atomic<bool> g_ovl_look_available[PSX_MENU_SESSION_DITHERING + 1];
-void ovl_look_catalog_snapshot(void) {
-    for (auto& available : g_ovl_look_available) available = false;
-#if defined(RECOMP_LAUNCHER)
-    const auto* mods = PSXRecompV4::mod_runtime_launcher_provider();
-    if (!mods || !mods->feature_count || !mods->feature_get) return;
-    for (int setting=PSX_MENU_SESSION_INTERNAL_RESOLUTION;
-         setting<=PSX_MENU_SESSION_TEXTURE_FILTERING; ++setting) {
-        const OvlLookRow* row=ovl_look_row(setting);
-        if (!row || !row->p) continue;
-        for (int i=0; i<mods->feature_count(mods->ctx); ++i) {
-            RecompLauncherCModFeature feature{};
-            if (!mods->feature_get(mods->ctx,i,&feature) ||
-                !feature.package_id || !feature.id ||
-                std::strcmp(feature.package_id,row->p) || std::strcmp(feature.id,row->f)) continue;
-            if (!row->o) { g_ovl_look_available[setting]=true; break; }
-            if (!mods->feature_option_get) break;
-            for (int j=0; j<feature.option_count; ++j) {
-                RecompLauncherCModOption option{};
-                if (mods->feature_option_get(mods->ctx,row->p,row->f,j,&option) &&
-                    option.id && !std::strcmp(option.id,row->o)) {
-                    g_ovl_look_available[setting]=true;
-                    break;
-                }
-            }
-            break;
-        }
-    }
-#endif  /* no launcher: no mod catalog, so no mod-owned row is offered */
-}
-bool ovl_look_catalog_available(int setting) {
-    const OvlLookRow* row=ovl_look_row(setting);
-    return !row || !row->p || g_ovl_look_available[setting].load();
-}
+/* Every row is a player setting, so every row is offered. */
+bool ovl_look_catalog_available(int setting) { return ovl_look_row(setting) != nullptr; }
 std::atomic<int> g_ovl_look_posted[PSX_MENU_SESSION_DITHERING + 1];
+std::atomic<int> g_ovl_look_pending[PSX_MENU_SESSION_DITHERING + 1];
+/* The session's values, published by the main thread (ovl_look_service); the
+ * provider may read rows on its draw thread. */
+std::atomic<int> g_ovl_look_now[PSX_MENU_SESSION_DITHERING + 1];
 std::atomic<bool> g_ovl_look_posted_init{false};
 void ovl_look_posted_reset(void) {
-    ovl_look_catalog_snapshot();
     for (auto& v : g_ovl_look_posted) v = -1;
+    for (auto& v : g_ovl_look_pending) v = -1;
+    for (auto& v : g_ovl_look_now) v = -1;
     g_ovl_look_posted_init = true;
 }
-std::atomic<int> g_ovl_sess_aa{-1}, g_ovl_sess_dither{-1};
+/* Main thread: the session's value of a row, from what the renderer and the
+ * player's requests hold now. */
+int ovl_look_current(int setting, const PsxHostEnhRequests& req) {
+    switch (setting) {
+    case PSX_MENU_SESSION_INTERNAL_RESOLUTION: {
+        const char* id = psx_ir_id_for(g_video_internal_res);
+        for (int i = 0; id && i < 7; ++i)
+            if (!std::strcmp(id, kOvlIres[i])) return i;
+        return 0;
+    }
+    case PSX_MENU_SESSION_PGXP:
+        return g_video_perspective_texturing || g_video_geometry_correction ? 1 : 0;
+    case PSX_MENU_SESSION_CRT_FILTER: return g_video_screen != 0 ? 1 : 0;
+    case PSX_MENU_SESSION_ANTIALIASING: return g_video_post_aa;
+    case PSX_MENU_SESSION_SCANLINES: return g_video_scanlines ? 1 : 0;
+    case PSX_MENU_SESSION_SMOOTHING:
+        if (!req.image || req.image_smoothing == PSX_HOST_ENH_DEFAULT) return 0;
+        return req.image_smoothing ? 1 : 2;
+    case PSX_MENU_SESSION_TEXTURE_FILTERING:
+        if (!req.image) return 0;
+        switch (req.image_texture_filter) {
+        case PSX_TEXTURE_FILTER_NEAREST: return 1;
+        case PSX_TEXTURE_FILTER_BILINEAR: return 2;
+        case PSX_TEXTURE_FILTER_XBR: return 3;
+        }
+        return 0;
+    case PSX_MENU_SESSION_DITHERING: return gl_renderer_dithering();
+    }
+    return 0;
+}
 int ovl_look_get(int setting, int* out) {
     if (!g_ovl_look_posted_init || !ovl_look_catalog_available(setting)) return 0;
     const int posted = g_ovl_look_posted[setting].load();
-    if (posted >= 0) { *out = posted; return 1; }
-    switch (setting) {
-    case PSX_MENU_SESSION_ANTIALIASING: *out = g_video_post_aa; return 1;
-    case PSX_MENU_SESSION_DITHERING: *out = gl_renderer_dithering(); return 1;
-    }
-    const OvlLookRow* row = ovl_look_row(setting);
-    if (!row) return 0;
-    if (!row->o) { *out = psx_mod_feature_selected(row->p, row->f); return 1; }
-    /* A feature that is off shows its first choice (1x, Off, Game default). */
-    if (!psx_mod_feature_selected(row->p, row->f)) { *out = 0; return 1; }
-    char value[64];
-    if (!psx_mod_option_value(row->p, row->f, row->o, value, sizeof value)) { *out = 0; return 1; }
-    for (int i = 0; i < row->n; ++i)
-        if (!std::strcmp(value, row->values[i])) { *out = i; return 1; }
-    *out = 0;
+    const int now = posted >= 0 ? posted : g_ovl_look_now[setting].load();
+    if (now < 0) return 0;  /* not published yet */
+    *out = now;
     return 1;
 }
 int ovl_look_set(int setting, int value) {
     if (!g_ovl_look_posted_init || !ovl_look_catalog_available(setting)) return 0;
-    int rc = 1;
-    switch (setting) {
-    case PSX_MENU_SESSION_ANTIALIASING:
-        if (value < 0 || value > 2) return 0;
-        g_ovl_sess_aa = value;
-        break;
-    case PSX_MENU_SESSION_DITHERING:
-        if (value < 0 || value > 2) return 0;
-        g_ovl_sess_dither = value;
-        break;
-    default: {
-        const OvlLookRow* row = ovl_look_row(setting);
-        if (!row || value < 0 || value >= row->n) return 0;
-        if (!row->o) {
-            /* A feature switch runs from the next session. */
-            if (!mh_mod_set(row->p, row->f, nullptr, value ? "true" : "false") &&
-                psx_netplay_active())
-                return 0;
-            rc = (value != 0) == (psx_mod_feature_active(row->p, row->f) != 0)
-                     ? 1 : PSX_MENU_SESSION_AT_RESTART;
-            break;
-        }
-        /* An option of a feature that is off turns the feature on too (which
-         * waits for the restart), except Off/1x/Game default, which leaves it. */
-        const bool active = psx_mod_feature_active(row->p, row->f) != 0;
-        if (!psx_mod_feature_selected(row->p, row->f)) {
-            if (value == 0) break;
-            if (psx_netplay_active()) return 0;
-            (void)mh_mod_set(row->p, row->f, nullptr, "true");
-        }
-        const int live = mh_mod_set(row->p, row->f, row->o, row->values[value]);
-        if (!live && psx_netplay_active()) return 0;
-        rc = live && active ? 1 : PSX_MENU_SESSION_AT_RESTART;
-        break;
-    }
-    }
+    const OvlLookRow* row = ovl_look_row(setting);
+    if (value < 0 || value >= row->n) return 0;
+    /* Internal resolution changes how a peer renders mid-match. */
+    if (psx_netplay_active() &&
+        (!row->live || setting == PSX_MENU_SESSION_INTERNAL_RESOLUTION)) return 0;
     g_ovl_look_posted[setting] = value;
-    return rc;
+    g_ovl_look_pending[setting] = value;
+    return row->live ? 1 : PSX_MENU_SESSION_AT_RESTART;
 }
-/* Main thread: the runtime [video] rows, applied live for this session (the
- * title's config.toml [video] keeps the default; settings.toml has no player
- * key for them). */
+/* Main thread: save one row into settings.toml as the launcher would. */
+void ovl_look_save(PSXRecompV4::UserSettings& us, int setting, int value) {
+    const OvlLookRow* row = ovl_look_row(setting);
+    auto& extra = us.extra_player_settings;
+    if (setting == PSX_MENU_SESSION_PGXP) {
+        /* The former PGXP switch: geometry correction and perspective
+         * texturing together (legacy_player_settings.cpp). */
+        extra["video.geometry_correction"] = value ? "true" : "false";
+        extra["video.perspective_texturing"] = value ? "true" : "false";
+    } else if (!std::strcmp(row->values[value], "default")) {
+        extra.erase(row->id);
+    } else {
+        extra[row->id] = row->values[value];
+        /* A fixed resolution turns Automatic off, as the launcher does. */
+        if (setting == PSX_MENU_SESSION_INTERNAL_RESOLUTION)
+            extra["video.dynamic_resolution"] = "false";
+    }
+}
+/* Main thread: the posted rows, saved and applied for this session. */
+void ovl_look_publish(void) {
+    static PsxHostEnhRequests req;  /* main thread only; 4 KiB shader path */
+    psx_host_enh_requests(&req);
+    for (int s = 0; s <= PSX_MENU_SESSION_DITHERING; ++s)
+        if (ovl_look_row(s)) g_ovl_look_now[s] = ovl_look_current(s, req);
+}
 void ovl_look_service(void) {
-    const int aa = g_ovl_sess_aa.exchange(-1);
-    const int dither = g_ovl_sess_dither.exchange(-1);
-    if (aa < 0 && dither < 0) return;
-    if (aa >= 0) { g_video_post_aa = aa; (void)gl_renderer_set_post_aa(aa); }
-    if (dither >= 0) { g_video_dithering = dither; gl_renderer_set_dithering(dither); }
+    if (!g_ovl_look_posted_init) return;
+    int pending[PSX_MENU_SESSION_DITHERING + 1];
+    bool any = false;
+    for (int s = 0; s <= PSX_MENU_SESSION_DITHERING; ++s) {
+        pending[s] = g_ovl_look_pending[s].exchange(-1);
+        if (pending[s] >= 0 && ovl_look_row(s)) any = true;
+    }
+    if (!any) { ovl_look_publish(); return; }
+    PSXRecompV4::UserSettings us;
+    bool loaded = false;
+    if (!g_overlay_settings_path.empty()) {
+        try {
+            us = PSXRecompV4::load_user_settings(g_overlay_settings_path);
+            loaded = true;
+        } catch (...) {
+        }
+    }
+    for (int s = 0; s <= PSX_MENU_SESSION_DITHERING; ++s)
+        if (pending[s] >= 0 && ovl_look_row(s)) ovl_look_save(us, s, pending[s]);
+    if (loaded) (void)PSXRecompV4::save_user_settings(g_overlay_settings_path, us);
+    /* The player's settings as saved now; this session's requests follow
+     * them (as at a session start). */
+    if (loaded) {
+        psx_host_enh_player_clear();
+        for (const auto& entry : us.extra_player_settings)
+            (void)psx_host_enh_player_set(entry.first.c_str(), entry.second.c_str());
+    } else {
+        /* No settings file: only the changed rows (Game default keeps the
+         * player's earlier value for this session). */
+        for (const auto& entry : us.extra_player_settings)
+            (void)psx_host_enh_player_set(entry.first.c_str(), entry.second.c_str());
+    }
+    psx_host_enh_reset();
+    const int aa = pending[PSX_MENU_SESSION_ANTIALIASING];
+    const int dither = pending[PSX_MENU_SESSION_DITHERING];
+    const int keep_aa = g_video_post_aa;
+    session_host_look(true);  /* the menu change, not a session start: no log */
+    if (g_video_post_aa_env < 0) g_video_post_aa = aa >= 0 ? aa : keep_aa;
+    (void)gl_renderer_set_post_aa(g_video_post_aa);
+    if (dither >= 0) g_video_dithering = dither;
+    gl_renderer_set_dithering(g_video_dithering);
+    gr_set_texture_filter(session_texture_filter(g_mod_texfilter));
+    psx_video_set_scanlines(g_video_scanlines ? 1 : 0, g_video_scanline_strength);
+    /* Internal resolution: the live video path (it saves the same key). */
+    const int ir = pending[PSX_MENU_SESSION_INTERNAL_RESOLUTION];
+    if (ir >= 0) {
+        PsxHostVideoSettings next;
+        psx_video_current(&next);
+        next.internal_resolution = psx_host_enh_parse_internal_resolution(kOvlIres[ir]);
+        (void)psx_video_apply_live(&next);
+    }
+    ovl_look_publish();
 }
 
 int ovl_window_scale_now(void) {
