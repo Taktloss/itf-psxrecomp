@@ -825,10 +825,15 @@ static inline int ws_branch_keep(uint32_t pc, int taken) {
             psx_ws_x_margin() > 0) ? 0 : taken;
 }
 
-/* Explicit [widescreen.cull] clip_edge_x_load_sites (lh/lhu/lw): the loaded
+/* Explicit [widescreen.cull] clip_edge_x_load_sites and clip_width_load_sites
+ * (lh/lhu/lw). clip_edge_x_load_sites: the loaded
  * screen-X clip bound moves out by the live margin when it equals a screen
  * edge (gpu.c psx_ws_clip_edge_x). Identity for unlisted PCs and at 4:3. */
 static inline uint32_t ws_clip_edge_load(uint32_t pc, uint32_t value) {
+    /* [widescreen.cull] clip_width_load_sites: a loaded full viewport width
+     * grows by both margins (gpu.c psx_ws_clip_width). */
+    if (psx_ws_is_cull_clip_width_load_site(pc))
+        return psx_ws_clip_width(value, psx_ws_clip_width_width());
     if (!psx_ws_is_cull_clip_edge_x_load_site(pc)) return value;
     return psx_ws_clip_edge_x(value, psx_ws_clip_edge_width());
 }

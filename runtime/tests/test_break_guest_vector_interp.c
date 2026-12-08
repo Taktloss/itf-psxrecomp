@@ -104,6 +104,7 @@ int psx_ws_backdrop_preload(void) { return 0; }
 int psx_ws_auto_cull_on(void) { return 0; }
 int psx_ws_is_cull_bias_lower_site(uint32_t pc) { (void)pc; return 0; }
 int psx_ws_is_cull_clip_edge_x_load_site(uint32_t pc) { (void)pc; return 0; }
+int psx_ws_is_cull_clip_width_load_site(uint32_t pc) { (void)pc; return 0; }
 int psx_ws_is_local_viewport_width_site(uint32_t pc) { (void)pc; return 0; }
 int psx_ws_is_cull_screen_x_site(uint32_t pc) { (void)pc; return 0; }
 

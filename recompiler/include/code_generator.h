@@ -143,6 +143,12 @@ struct CodeGenConfig {
     // ws_cull_clip_edge_width -> width+margin while revealed; identity at 4:3.
     std::set<uint32_t> ws_cull_clip_edge_x_load_sites;
     uint32_t ws_cull_clip_edge_width = 0x140;
+    // lh/lhu/lw loads of a full viewport width centred on the projection
+    // centre, emitted through psx_ws_clip_width ([widescreen.cull]
+    // clip_width_load_sites): ws_cull_clip_width -> width+2*margin while
+    // revealed, other values unchanged; identity at 4:3.
+    std::set<uint32_t> ws_cull_clip_width_load_sites;
+    uint32_t ws_cull_clip_width = 0x280;
 
     // Explicit horizontal low-edge widen sites ([widescreen.cull]
     // negsub_sites): `subu rd, zero, rs` becomes `-rs - x_margin`.

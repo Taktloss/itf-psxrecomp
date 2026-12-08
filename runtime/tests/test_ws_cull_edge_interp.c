@@ -470,6 +470,21 @@ static void test_interpreter(void) {
     put_half(bound, 320);
     CHECK(load(&cpu, lh_site, lh) == 320u, "lh 320 is interior with width 368");
 
+    /* clip_width_load_sites: a full centred width grows by both margins and
+     * takes precedence over clip_edge at the same PC. */
+    const uint32_t width_l[] = { lw_site };
+    gpu_ws_set_clip_width_load_sites(width_l, 1, 512);
+    CHECK(psx_ws_clip_width_width() == 512u, "clip width stored");
+    put_word(bound, 512);
+    CHECK(load(&cpu, lw_site, lw) == 512u + 2u * 53u, "lw 512 -> W+2m");
+    put_word(bound, 256);
+    CHECK(load(&cpu, lw_site, lw) == 256u, "lw 256 is an interior width");
+    gpu_ws_set_margin_override(0);
+    put_word(bound, 512);
+    CHECK(load(&cpu, lw_site, lw) == 512u, "clip width identity at margin 0");
+    gpu_ws_set_margin_override(53);
+    gpu_ws_set_clip_width_load_sites(NULL, 0, 0);
+
     gpu_ws_set_margin_override(-1);
     gpu_ws_set_branch_cull_sites(NULL, 0, NULL, 0, NULL, 0);
     gpu_ws_set_clip_edge_x_load_sites(NULL, 0, 0);

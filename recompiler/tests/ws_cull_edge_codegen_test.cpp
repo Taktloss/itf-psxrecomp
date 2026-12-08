@@ -770,6 +770,63 @@ void runtime_math() {
 
 }  // namespace
 
+// [widescreen.cull] clip_width_load_sites: a full viewport width the renderer
+// compares as OFX +- W/2 (ITF's quad subdivision). Loader, hash, codegen,
+// main-EXE guard and runtime math.
+void clip_width_loads() {
+    auto config = load(base_config() + R"toml(clip_width_load_sites = ["0x80010030"]
+clip_width = 512
+)toml");
+    check(config.ws_cull_clip_width_load_sites ==
+              std::vector<uint32_t>({0x80010030u}),
+          "loader reads clip_width_load_sites");
+    check(PSXRecompV4::ws_cull_clip_width(config) == 512u,
+          "explicit clip_width wins");
+    auto defaults = load(base_config());
+    check(defaults.ws_cull_clip_width_load_sites.empty() &&
+              PSXRecompV4::ws_cull_clip_width(defaults) == 0x280u,
+          "clip_width_load_sites default empty, width 2 * screen_w_imms[0]");
+    check(load_throws_with(base_config() + "clip_width = 0\n",
+                           "clip_width must be 1..2048"),
+          "loader rejects a zero clip_width");
+
+    const uint32_t plain_hash = PSXRecompV4::overlay_codegen_config_hash(defaults);
+    const auto empty = load(base_config() + "clip_width_load_sites = []\nclip_width = 512\n");
+    check(plain_hash == PSXRecompV4::overlay_codegen_config_hash(empty),
+          "empty clip_width_load_sites leave the overlay hash unchanged");
+    const auto with_sites = load(base_config() + "clip_width_load_sites = [\"0x80010030\"]\n");
+    const uint32_t sites_hash = PSXRecompV4::overlay_codegen_config_hash(with_sites);
+    check(plain_hash != sites_hash,
+          "clip_width_load_sites enter the overlay hash when non-empty");
+    check(sites_hash != PSXRecompV4::overlay_codegen_config_hash(config),
+          "clip_width enters the hash with its sites");
+
+    PSXRecomp::CodeGenConfig cg{};
+    cg.emit_comments = true;
+    cg.ws_cull_clip_width_load_sites.insert(kBase);
+    cg.ws_cull_clip_width = 512;
+    const auto lw = generate_first_instruction(kLwV0, cg).full_code;
+    check(lw.find("cpu->gpr[2] = psx_ws_clip_width("
+                  "psx_cyc_load_word(cpu, cpu->gpr[4] + 112, 2, 0x10u), 512u);") !=
+              std::string::npos,
+          "lw width routes through psx_ws_clip_width");
+    const auto lh = generate_first_instruction(kLhV0, cg).full_code;
+    check(lh.find("psx_ws_clip_width((uint32_t)(int32_t)(int16_t)") != std::string::npos,
+          "lh width is sign-extended then widened");
+    check(exits_with_failure([&] { generate_first_instruction(kAddiuV0, cg); }),
+          "a clip-width site holding a non-load fails main-EXE generation");
+    check(exits_with_failure([&] { generate_first_instruction(kLhZero, cg); }),
+          "a clip-width load into $zero fails main-EXE generation");
+    cg.overlay_mode = true;
+    check(generate_first_instruction(kAddiuV0, cg).full_code.find("psx_ws_clip_width") ==
+              std::string::npos,
+          "overlay variant at a clip-width site stays vanilla");
+
+    check(psx_ws_clip_width_value(512u, 512u, 0) == 512u, "clip width identity at 4:3");
+    check(psx_ws_clip_width_value(512u, 512u, 85) == 682u, "clip width grows by both margins");
+    check(psx_ws_clip_width_value(256u, 512u, 85) == 256u, "interior width stays vanilla");
+}
+
 int main(int argc, char** argv) {
     g_self = argv[0];
     if (argc == 3 && std::string(argv[1]) == "--exit-probe") {
@@ -792,6 +849,7 @@ int main(int argc, char** argv) {
     sxy_runtime_math();
     bltz_precedence_with_auto_screen_x(false);
     bltz_precedence_with_auto_screen_x(true);
+    clip_width_loads();
 
     if (g_exit_probe >= 0) return 3;  // no call had that probe index
     if (failures != 0) {

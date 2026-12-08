@@ -1843,6 +1843,43 @@ std::string CodeGenerator::translate_instruction_core(uint32_t addr, uint32_t in
         }
         // Overlay variant at the same address: leave nonmatching code unchanged.
     }
+    // Centred viewport-width load ([widescreen.cull] clip_width_load_sites):
+    // lh/lhu/lw of a full width W that the renderer halves and compares
+    // around the projection centre (OFX +- W/2). psx_ws_clip_width turns a
+    // loaded W into W + 2*margin while revealed; other values unchanged.
+    // Identity at 4:3.
+    if (config_.ws_cull_clip_width_load_sites.count(addr)) {
+        if ((opcode == 0x21 || opcode == 0x25 || opcode == 0x23) &&
+            get_rt(instr) != 0) {
+            uint32_t rs = get_rs(instr), rt = get_rt(instr);
+            int16_t offset = get_imm16(instr);
+            std::string laddr = !memory_addr.empty() ? memory_addr : (offset == 0)
+                ? reg_name(rs)
+                : fmt::format("{} + {}", reg_name(rs), (int)offset);
+            uint32_t mask = 1u << rs;
+            std::string load;
+            if (opcode == 0x21)
+                load = fmt::format("(uint32_t)(int32_t)(int16_t)psx_cyc_load_half(cpu, {}, {}, 0x{:X}u)",
+                                   laddr, rt, mask);
+            else if (opcode == 0x25)
+                load = fmt::format("(uint32_t)psx_cyc_load_half(cpu, {}, {}, 0x{:X}u)",
+                                   laddr, rt, mask);
+            else
+                load = fmt::format("psx_cyc_load_word(cpu, {}, {}, 0x{:X}u)",
+                                   laddr, rt, mask);
+            return fmt::format("{} = psx_ws_clip_width({}, {}u);"
+                               "  /* ws cull clip width load */{}",
+                               reg_name(rt), load,
+                               config_.ws_cull_clip_width, comment);
+        }
+        if (!config_.overlay_mode) {
+            fmt::print(stderr, "ERROR: [widescreen.cull] clip_width_load site 0x{:08X} "
+                       "is not lh/lhu/lw to a nonzero register (0x{:08X})\n",
+                       addr, instr);
+            std::exit(1);
+        }
+        // Overlay variant at the same address: leave nonmatching code unchanged.
+    }
 
     // Per-primitive X-reject bound load: `lw rt,off(rs)` reads the bound a
     // masked-u16 screen X is sltu-compared against. While the margins are
@@ -4652,6 +4689,10 @@ void CodeGenerator::emit_runtime_externs(std::ostream& ss) const {
     ss << "extern int  psx_ws_cull_bltz(uint32_t v);                  /* ws cull signed left edge (gpu.c) */\n";
     ss << "extern int  psx_ws_cull_bgez(uint32_t v);                  /* ws cull signed left keep (gpu.c) */\n";
     ss << "extern uint32_t psx_ws_clip_edge_x(uint32_t v, uint32_t w); /* ws cull clip-edge bound load (gpu.c) */\n";
+    // Only for a config that lists clip_width_load_sites, so the declarations
+    // of every other title stay byte-identical.
+    if (!config_.ws_cull_clip_width_load_sites.empty())
+        ss << "extern uint32_t psx_ws_clip_width(uint32_t v, uint32_t w); /* ws cull centred width load (gpu.c) */\n";
     // Only for a config that lists screen_x_sites, so the declarations of
     // every other title stay byte-identical.
     if (!config_.ws_cull_screen_x_sites.empty()) {

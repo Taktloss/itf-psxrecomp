@@ -353,6 +353,8 @@ void gpu_ws_set_branch_cull_sites(const uint32_t *bltz, int nbltz,
                                   const uint32_t *keep, int nkeep);
 void gpu_ws_set_clip_edge_x_load_sites(const uint32_t *sites, int nsites,
                                        uint32_t width);
+void gpu_ws_set_clip_width_load_sites(const uint32_t *sites, int nsites,
+                                      uint32_t width);
 void gpu_ws_set_cull_keep_sites(const uint32_t *addresses,
                                 const uint32_t *expected,
                                 const uint32_t *results, int nsites);
@@ -418,6 +420,8 @@ int psx_ws_nclip_branch(uint32_t pc, uint32_t instr, int32_t mac0, int vanilla);
 uint64_t gpu_ws_native_wide_nclip_rescues(void);
 int  psx_ws_is_cull_clip_edge_x_load_site(uint32_t pc);
 uint32_t psx_ws_clip_edge_width(void);
+int  psx_ws_is_cull_clip_width_load_site(uint32_t pc);
+uint32_t psx_ws_clip_width_width(void);
 uint32_t psx_ws_cull_keep_result(uint32_t vanilla, uint32_t forced);
 int psx_ws_cull_keep_site(uint32_t pc, uint32_t instr, uint32_t vanilla,
                           uint32_t *out);
@@ -475,6 +479,10 @@ int  psx_ws_cull_bgez(uint32_t v);
  * becomes -margin and one of `w` becomes w+margin; interior bounds and 4:3
  * are unchanged (see ws_cull_edge.h). */
 uint32_t psx_ws_clip_edge_x(uint32_t v, uint32_t w);
+/* [widescreen.cull] clip_width_load_sites: a loaded full viewport width of `w`
+ * (compared as OFX +- w/2) becomes w + 2*margin; other values and 4:3 are
+ * unchanged (see ws_cull_edge.h). */
+uint32_t psx_ws_clip_width(uint32_t v, uint32_t w);
 /* [widescreen.cull] screen_x_sites on `lui`, `bltz` and `bgez`: a screen X kept
  * in the high half of a register. The edge `lui rt, W` becomes (W + margin)
  * << 16, the `bltz` is taken while SX < -margin and the `bgez` while

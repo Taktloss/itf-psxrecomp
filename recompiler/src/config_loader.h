@@ -1555,6 +1555,15 @@ struct GameConfig {
     // [widescreen.cull] clip_edge_width -- the screen width a right-edge clip
     // bound equals. 0 = the first screen_w_imms entry (0x140 by default).
     uint32_t ws_cull_clip_edge_width = 0;
+    // [widescreen.cull] clip_width_load_sites -- lh/lhu/lw loads of a full
+    // viewport width that a renderer halves and compares around the projection
+    // centre (OFX +- W/2). While revealed, a loaded clip_width becomes
+    // width+2*margin; other values stay vanilla. Empty by default; identity at
+    // 4:3; regen required.
+    std::vector<uint32_t> ws_cull_clip_width_load_sites;
+    // [widescreen.cull] clip_width -- the full width such a load equals.
+    // 0 = twice the first screen_w_imms entry (0x280 by default).
+    uint32_t ws_cull_clip_width = 0;
     // Full-word-guarded BNE reg,zero rejects of packed-coordinate flags.
     // While wide, retain only the specified rejection axes; GPU scissoring
     // clips the expanded horizontal view. Identity at 4:3/menus/FMV.
@@ -1577,6 +1586,12 @@ struct GameConfig {
 inline uint32_t ws_cull_clip_edge_width(const GameConfig& c) {
     if (c.ws_cull_clip_edge_width) return c.ws_cull_clip_edge_width;
     return c.ws_cull_w_imms.empty() ? 0x140u : c.ws_cull_w_imms.front();
+}
+
+// Effective clip_width: explicit value, else 2 * screen_w_imms[0], else 640.
+inline uint32_t ws_cull_clip_width(const GameConfig& c) {
+    if (c.ws_cull_clip_width) return c.ws_cull_clip_width;
+    return c.ws_cull_w_imms.empty() ? 0x280u : 2u * c.ws_cull_w_imms.front();
 }
 
 // UserSettings — the launcher-written, user-editable override layer.

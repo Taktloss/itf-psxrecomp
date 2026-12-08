@@ -150,6 +150,10 @@ uint32_t overlay_codegen_config_hash(const GameConfig& c) {
         h.words("cull_clip_edge_x_load", c.ws_cull_clip_edge_x_load_sites);
         h.u32(ws_cull_clip_edge_width(c));
     }
+    if (!c.ws_cull_clip_width_load_sites.empty()) {
+        h.words("cull_clip_width_load", c.ws_cull_clip_width_load_sites);
+        h.u32(ws_cull_clip_width(c));
+    }
     if (!c.netplay_local_viewport_width_sites.empty())
         h.words("local_viewport_width", c.netplay_local_viewport_width_sites);
 
@@ -2506,6 +2510,8 @@ GameConfig load_game_config(const fs::path& config_path_in) {
     std::vector<uint32_t> ws_cull_bgez_sites;
     std::vector<uint32_t> ws_cull_clip_edge_x_load_sites;
     uint32_t ws_cull_clip_edge_width = 0;
+    std::vector<uint32_t> ws_cull_clip_width_load_sites;
+    uint32_t ws_cull_clip_width = 0;
     std::vector<WidescreenCullKeepSite> ws_cull_keep_sites;
     std::vector<WidescreenSxyCullSite> ws_cull_sxy_sites;
     std::vector<WidescreenMaskedRejectSite> ws_cull_masked_reject_sites;
@@ -2556,6 +2562,15 @@ GameConfig load_game_config(const fs::path& config_path_in) {
                         "{}: [widescreen.cull] clip_edge_width must be 1..1024",
                         config_path.string()));
                 ws_cull_clip_edge_width = (uint32_t)width;
+            }
+            load_sites("clip_width_load_sites", ws_cull_clip_width_load_sites);
+            if (cull.contains("clip_width")) {
+                const int64_t width = toml::find<int64_t>(cull, "clip_width");
+                if (width <= 0 || width > 2048)
+                    throw std::runtime_error(fmt::format(
+                        "{}: [widescreen.cull] clip_width must be 1..2048",
+                        config_path.string()));
+                ws_cull_clip_width = (uint32_t)width;
             }
             if (cull.contains("masked_reject")) {
                 std::set<uint32_t> seen;
@@ -3155,6 +3170,9 @@ GameConfig load_game_config(const fs::path& config_path_in) {
     loaded.ws_cull_clip_edge_x_load_sites =
         std::move(ws_cull_clip_edge_x_load_sites);
     loaded.ws_cull_clip_edge_width = ws_cull_clip_edge_width;
+    loaded.ws_cull_clip_width_load_sites =
+        std::move(ws_cull_clip_width_load_sites);
+    loaded.ws_cull_clip_width = ws_cull_clip_width;
     loaded.ws_cull_masked_reject_sites = std::move(ws_cull_masked_reject_sites);
     loaded.ws_cull_packed_x_sites = std::move(ws_cull_packed_x_sites);
     loaded.draw_distance_clamp_sites =

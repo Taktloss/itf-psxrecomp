@@ -268,6 +268,7 @@ apply the same helpers.
 | `bltz_sites` | `bltz SX, reject` (last vertex of a left chain) | taken while `SX < -m` |
 | `bgez_sites` | `bgez SX, keep` (other vertices of a left chain) | taken while `SX >= -m` |
 | `clip_edge_x_load_sites` | `lh`/`lhu`/`lw` of a clip-rectangle X bound, to a nonzero register | a loaded `0` becomes `-m`, a loaded `clip_edge_width` becomes `W + m`; other values unchanged |
+| `clip_width_load_sites` | `lh`/`lhu`/`lw` of a full viewport width that the renderer halves and compares around the projection centre (`OFX ± W/2`), to a nonzero register | a loaded `clip_width` becomes `W + 2m`; other values unchanged |
 | `branch_keep_sites` | a conditional reject branch (`beq`, `bne`, `blez`, `bgtz` or REGIMM) | not taken |
 
 `bgez_sites` pairs with `bltz_sites`. A compiled renderer often tests the left
@@ -291,6 +292,22 @@ bgez_sites = ["0x80013F40", "0x80013F48", "0x80013F50"]
 bltz_sites = ["0x80013F58"]              # bltz a3,reject
 clip_edge_x_load_sites = ["0x8005F5F4"]  # lh v0,0x70(a0)
 clip_edge_width = 320                    # optional; default screen_w_imms[0]
+```
+
+`clip_width_load_sites` covers renderers that keep the viewport *width*
+rather than its edges and test `OFX - W/2 <= SX <= OFX + W/2`. Widening such a
+width needs both margins, which `clip_edge_x_load_sites` (`W -> W + m`) cannot
+express. International Track & Field (SLES-00333) is the first user: its two
+model dispatchers copy the 512-pixel display width into scratchpad, and the
+quad subdivider that draws the track rejects a sub-quad whose corners all lie
+past `OFX + W/2`. Listing the dispatchers' width loads is enough; the game's
+global stays vanilla (other code reads it). `clip_width` defaults to twice the
+first `screen_w_imms` entry.
+
+```toml
+[widescreen.cull]
+clip_width_load_sites = ["0x8006FFC0", "0x800707B0"]  # lw v0,-0x4d7c(v0)
+clip_width = 512                                      # optional; 1..2048
 ```
 
 The interpreter's copies of these lists are sorted and capped at 256 entries

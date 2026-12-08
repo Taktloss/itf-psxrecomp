@@ -108,6 +108,18 @@ static inline uint32_t psx_ws_clip_edge_x_value(uint32_t v, uint32_t w,
     return v;
 }
 
+/* Widened full viewport width ([widescreen.cull] clip_width_load_sites). A
+ * renderer that halves a loaded width and compares vertices with
+ * OFX +- W/2 needs the width grown by both margins: a loaded `w` becomes
+ * w + 2m, any other value (an interior viewport) stays unchanged. */
+static inline uint32_t psx_ws_clip_width_value(uint32_t v, uint32_t w,
+                                               int32_t m)
+{
+    if (m <= 0) return v;
+    if (v == w) return (uint32_t)((int32_t)w + 2 * m);
+    return v;
+}
+
 /* Widened value of `lui rt, imm` when imm is a screen-X edge in pixels: a
  * right edge (imm > 0) moves right by m, a left edge (imm < 0) moves left by
  * m. `imm` is the 16-bit immediate as encoded. */

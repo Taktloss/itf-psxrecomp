@@ -449,7 +449,8 @@ expected = "0x2402FF00" # addiu v0,zero,-256
 
 Signed per-vertex screen-X culls can be listed site by site
 (`slti_sites`, `slti_lower_sites`, `bltz_sites`, `bgez_sites`,
-`clip_edge_x_load_sites` with `clip_edge_width`, `branch_keep_sites`). All are
+`clip_edge_x_load_sites` with `clip_edge_width`, `clip_width_load_sites` with
+`clip_width`, `branch_keep_sites`). All are
 identity at 4:3, empty by default, and need a regen; `docs/WIDESCREEN.md`
 ("Explicit screen-X cull sites") has the semantics of each kind:
 
@@ -459,15 +460,17 @@ bgez_sites = ["0x80013F40"]              # bgez SX,keep: keep while SX >= -margi
 bltz_sites = ["0x80013F58"]              # bltz SX,reject: reject while SX < -margin
 clip_edge_x_load_sites = ["0x8005F5F4"]  # lh of a clip bound: 0 -> -m, W -> W+m
 clip_edge_width = 320                    # 1..1024; default screen_w_imms[0]
+clip_width_load_sites = ["0x8006FFC0"]   # lw of a centred width: W -> W+2m
+clip_width = 512                         # 1..2048; default 2 * screen_w_imms[0]
 ```
 
 - Main-EXE generation fails (exit 1) when a listed address does not hold the
   expected instruction: `slti` for both slti kinds, exactly `bltz` / `bgez`,
-  `lh`/`lhu`/`lw` to a nonzero register for clip-edge loads, and a
+  `lh`/`lhu`/`lw` to a nonzero register for clip-edge and clip-width loads, and a
   conditional branch (`beq`, `bne`, `blez`, `bgtz` or REGIMM) for
   `branch_keep_sites`.
-- `bgez_sites` and `clip_edge_x_load_sites` (with the width) contribute to the
-  overlay-cache identity only when non-empty.
+- `bgez_sites`, `clip_edge_x_load_sites` and `clip_width_load_sites` (with
+  their widths) contribute to the overlay-cache identity only when non-empty.
 
 Explicit `bias_sites` / `bias_lower_sites` / `range_sites` may opt into an additional resident
 object lead without widening terrain or render queues:
