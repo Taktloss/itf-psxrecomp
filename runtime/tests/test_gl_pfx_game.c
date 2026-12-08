@@ -6,7 +6,8 @@
  *  - a copy of `game` onto a window of the same size is byte-identical to the
  *    frame without a chain, and guest VRAM is untouched;
  *  - after a live change to scale 1, game is the native image;
- *  - the built-in chains builtin:fsr and builtin:sharpen load and run. */
+ *  - the built-in chains builtin:fsr, fsr_balanced, fsr_performance and
+ *    sharpen load and run. */
 #define GL_PRESENT_TEST_HOOK(gen) game_capture_hook(gen)
 #include <stdint.h>
 #ifndef _WIN32
@@ -175,6 +176,10 @@ int main(int argc, char **argv) {
     free(small);
 
     uint8_t *imgs = NULL;
+    /* The built-in chains, in image order after "plain". */
+    enum { NIMG = 5 };
+    static const char *const chains[NIMG - 1] = {
+        "builtin:fsr", "builtin:sharpen", "builtin:fsr_balanced", "builtin:fsr_performance"};
     /* The built-in chains at scale 1: FSR upscales game 2x into the window,
      * sharpen works on the finished picture. Both load, change the image,
      * keep the picture (no black frame) and leave guest VRAM alone. */
@@ -182,11 +187,10 @@ int main(int argc, char **argv) {
         gl_renderer_set_post_shader("");
         uint64_t hp = 0;
         uint8_t *plain = frame(&hp);
-        /* plain, fsr, sharpen: compared between OpenGL and OpenGL ES */
-        imgs = (uint8_t *)malloc(bytes * 3);
+        /* plain and every chain: compared between OpenGL and OpenGL ES */
+        imgs = (uint8_t *)malloc(bytes * NIMG);
         memcpy(imgs, plain, bytes);
-        const char *chains[2] = {"builtin:fsr", "builtin:sharpen"};
-        for (int c = 0; c < 2; c++) {
+        for (int c = 0; c < NIMG - 1; c++) {
             gl_renderer_set_post_shader(chains[c]);
             check(gl_renderer_post_shader_loaded(), "built-in chain loads");
             uint8_t *img = frame(&h);
@@ -210,7 +214,7 @@ int main(int argc, char **argv) {
     gl_renderer_shutdown(); SDL_DestroyWindow(win); SDL_Quit();
     if (gles_dump) {
         FILE *f = fopen(gles_dump, "wb");
-        check(f && fwrite(imgs, 1, bytes * 3, f) == bytes * 3, "write the GLES images");
+        check(f && fwrite(imgs, 1, bytes * NIMG, f) == bytes * NIMG, "write the GLES images");
         if (f) fclose(f);
     }
 #ifndef _WIN32
@@ -224,19 +228,18 @@ int main(int argc, char **argv) {
         if (code == 77) printf("GLES: skipped (no OpenGL ES context)\n");
         else {
             check(code == 0, "GLES run passes its own checks");
-            uint8_t *es = (uint8_t *)malloc(bytes * 3);
+            uint8_t *es = (uint8_t *)malloc(bytes * NIMG);
             FILE *f = fopen("pfx_game_gles.rgb", "rb");
-            const int got = f && es && fread(es, 1, bytes * 3, f) == bytes * 3;
+            const int got = f && es && fread(es, 1, bytes * NIMG, f) == bytes * NIMG;
             if (f) fclose(f);
             check(got, "read the GLES images");
-            const char *name[3] = {"plain", "fsr", "sharpen"};
-            for (int k = 0; got && k < 3; k++) {
+            for (int k = 0; got && k < NIMG; k++) {
                 long n = 0; int mx = 0;
                 for (size_t i = 0; i < bytes; i++) {
                     const int d = abs((int)es[bytes * k + i] - (int)imgs[bytes * k + i]);
                     n += d != 0; if (d > mx) mx = d;
                 }
-                printf("GLES vs GL %s: differing=%ld max=%d\n", name[k], n, mx);
+                printf("GLES vs GL %s: differing=%ld max=%d\n", k ? chains[k - 1] : "plain", n, mx);
                 check(mx <= 1, "OpenGL ES gives the same picture as OpenGL");
             }
             free(es);

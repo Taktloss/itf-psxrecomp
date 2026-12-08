@@ -18894,7 +18894,8 @@ const char* const kOvlTexture[] = {"default", "nearest", "bilinear", "xbr"};
 const char* const kOvlAa[] = {"off", "fxaa", "fxaa_hq"};
 const char* const kOvlDither[] = {"off", "on", "fine"};
 /* "" is an explicit off (no chain), not the title's default. */
-const char* const kOvlPost[] = {"", "builtin:fsr", "builtin:sharpen"};
+const char* const kOvlPost[] = {"", "builtin:fsr", "builtin:fsr_balanced",
+                                 "builtin:fsr_performance", "builtin:sharpen"};
 /* The highest look row (the session settings are not contiguous: 13 is
  * unused), for the per-row state arrays. */
 constexpr int kOvlLookLast = PSX_MENU_SESSION_POST_SHADER;
@@ -18909,7 +18910,7 @@ const OvlLookRow* ovl_look_row(int setting) {
         {PSX_MENU_SESSION_SMOOTHING, "video.antialiasing", kOvlSmooth, 3, true},
         {PSX_MENU_SESSION_TEXTURE_FILTERING, "video.texture_filtering", kOvlTexture, 4, true},
         {PSX_MENU_SESSION_DITHERING, "video.dithering", kOvlDither, 3, true},
-        {PSX_MENU_SESSION_POST_SHADER, "video.post_shader", kOvlPost, 3, true},
+        {PSX_MENU_SESSION_POST_SHADER, "video.post_shader", kOvlPost, 5, true},
     };
     for (const auto& row : rows)
         if (row.setting == setting) return &row;
@@ -19015,7 +19016,7 @@ int ovl_look_current(int setting, const PsxHostEnhRequests& req) {
         return 0;
     case PSX_MENU_SESSION_DITHERING: return gl_renderer_dithering();
     case PSX_MENU_SESSION_POST_SHADER:
-        for (int i = 1; i < 3; ++i)
+        for (int i = 1; i < 5; ++i)
             if (g_video_post_shader == kOvlPost[i]) return i;
         return 0;
     }

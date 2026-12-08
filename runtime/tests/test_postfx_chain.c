@@ -43,6 +43,19 @@ int main(void) {
     check(pfx_chain_builtin("sharpen", &c, err, sizeof err) && c.npasses == 1 && !c.uses_game &&
           c.pass[0].in[0].from == PFX_IN_SOURCE, "sharpen preset: RCAS on source");
     pfx_chain_free(&c);
+    /* FSR quality steps: EASU and RCAS at a fraction of the window, then a
+     * bilinear copy to the window (the last pass always covers it). */
+    {
+        const char *names[2] = {"fsr_balanced", "fsr_performance"};
+        const float scales[2] = {0.75f, 0.5f};
+        for (int q = 0; q < 2; q++) {
+            check(pfx_chain_builtin(names[q], &c, err, sizeof err) && c.npasses == 3 && c.uses_game &&
+                  c.pass[0].in[0].from == PFX_IN_GAME && c.pass[0].scale == scales[q] &&
+                  c.pass[1].in[0].from == 0 && c.pass[1].scale == scales[q] && !c.pass[1].nearest &&
+                  c.pass[2].in[0].from == 1, names[q]);
+            pfx_chain_free(&c);
+        }
+    }
     check(!pfx_chain_builtin("nope", &c, err, sizeof err), "unknown preset refused");
 
     check(parse("pfx 1\n# c\npass a\n shader builtin:blur\n input t source\n scale 0.5\n filter nearest\n"

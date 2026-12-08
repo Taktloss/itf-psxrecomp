@@ -286,7 +286,13 @@ static const char FSR_RCAS_FS[] =
     "    o = vec4(clamp(col, 0.0, 1.0), 1.0);\n"
     "}\n";
 
+/* Copy: u_tex stretched over this pass's target with its own filter
+ * (bilinear unless the producing pass said nearest). */
+static const char COPY_FS[] =
+    "void main(){ o = vec4(textureLod(u_tex, v_uv, 0.0).rgb, 1.0); }\n";
+
 static const struct { const char *name, *body; } k_shaders[] = {
+    { "copy", COPY_FS },
     { "fxaa", FXAA_FS },
     { "bloom_bright", BLOOM_BRIGHT_FS },
     { "blur", BLUR_FS },
@@ -342,6 +348,17 @@ static const char FSR_PFX[] =
     "pfx 1\n"
     "pass easu\n  shader builtin:fsr_easu\n  input u_game game\n  filter nearest\n"
     "pass rcas\n  shader builtin:fsr_rcas\n  input u_tex easu\n  uniform u_sharp 0.2\n";
+/* FSR 1 quality steps for weaker GPUs: EASU and RCAS cover only a fraction
+ * of the game rect (balanced 75 %, performance 50 % per axis), a bilinear
+ * copy stretches the result over the window. EASU's cost is per output
+ * pixel, so 75 % costs about 56 % and 50 % about 25 % of the full step. */
+#define FSR_SCALED_PFX(s) \
+    "pfx 1\n" \
+    "pass easu\n  shader builtin:fsr_easu\n  input u_game game\n  filter nearest\n  scale " s "\n" \
+    "pass rcas\n  shader builtin:fsr_rcas\n  input u_tex easu\n  uniform u_sharp 0.2\n  scale " s "\n" \
+    "pass out\n  shader builtin:copy\n  input u_tex rcas\n"
+static const char FSR_BALANCED_PFX[] = FSR_SCALED_PFX("0.75");
+static const char FSR_PERFORMANCE_PFX[] = FSR_SCALED_PFX("0.5");
 /* Sharpen only: RCAS on the finished picture at 0.5 stops. */
 static const char SHARPEN_PFX[] =
     "pfx 1\npass rcas\n  shader builtin:fsr_rcas\n  input u_tex source\n  uniform u_sharp 0.5\n";
@@ -363,6 +380,8 @@ int pfx_chain_builtin(const char *name, PfxChain *out, char *err, int errlen) {
                      : !strcmp(name, "fxaa") ? FXAA_PFX
                      : !strcmp(name, "fxaa_hq") ? FXAA_HQ_PFX
                      : !strcmp(name, "fsr") ? FSR_PFX
+                     : !strcmp(name, "fsr_balanced") ? FSR_BALANCED_PFX
+                     : !strcmp(name, "fsr_performance") ? FSR_PERFORMANCE_PFX
                      : !strcmp(name, "sharpen") ? SHARPEN_PFX : NULL;
     if (!text) { snprintf(err, (size_t)errlen, "unknown preset '%s'", name); return 0; }
     return pfx_chain_parse(text, name, pfx_builtin_only, NULL, out, err, errlen);

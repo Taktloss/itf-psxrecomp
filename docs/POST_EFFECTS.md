@@ -10,7 +10,7 @@ a fresh copy of the image:
 | stage | switch | chain |
 |---|---|---|
 | bloom | `[video] bloom = 0..2` (`PSX_BLOOM`) | built-in `bloom` |
-| user | `[video] post_shader = "<file>.pfx"` or `"builtin:<preset>"` (`PSX_POST_SHADER`) | your preset, or built-in `fsr` / `sharpen` |
+| user | `[video] post_shader = "<file>.pfx"` or `"builtin:<preset>"` (`PSX_POST_SHADER`) | your preset, or built-in `fsr` / `fsr_balanced` / `fsr_performance` / `sharpen` |
 | AA | `[video] antialiasing_mode = "fxaa" \| "fxaa_hq"` | built-in `fxaa` / `fxaa_hq` |
 
 They run on whichever thread presents (the render thread included), before
@@ -54,7 +54,7 @@ uniform sampler2D <sampler>;   // one per input
 ```
 
 Built-in shaders: `blur` (9-tap Gaussian along `u_dir`, in px), `fxaa`,
-`bloom_bright`, `bloom_composite`, `fsr_easu` and `fsr_rcas`. The built-in
+`bloom_bright`, `bloom_composite`, `fsr_easu`, `fsr_rcas` and `copy`. The built-in
 presets are listed in `runtime/src/postfx_chain.c`; `post_shader` selects one
 as `builtin:<preset>`:
 
@@ -63,6 +63,11 @@ as `builtin:<preset>`:
   game rect in the window, then RCAS sharpens at `u_sharp 0.2` (stops; 0 is
   strongest). Most useful at a low internal resolution; at a scale that
   already fills the window EASU is a near copy and RCAS still sharpens.
+- `fsr_balanced`, `fsr_performance`: the same two passes, but EASU and RCAS
+  run at 0.75 and 0.5 of the game rect; a `copy` pass stretches the result
+  bilinearly to the window. EASU costs 12 taps per output pixel, so this
+  keeps FSR affordable on a large phone or tablet panel (an Adreno 650 at
+  2880x1800 managed 40 instead of 50 fps with full `fsr`).
 - `sharpen`: RCAS alone on the finished picture, `u_sharp 0.5`. A preset that fails to parse, or a pass that
 fails to compile, is logged and its stage skipped.
 
@@ -130,10 +135,11 @@ even next to a lamp.
   that reads it, has display size times the internal scale (also after a live
   scale change, with the window unchanged), and a copy of it onto a window of
   the same size is byte-identical to the stock frame. Caller thread and
-  render thread. The built-in `fsr` and `sharpen` chains load, change the
+  render thread. The built-in `fsr`, `fsr_balanced`, `fsr_performance` and
+  `sharpen` chains load, change the
   image and keep guest VRAM. Then the fixture runs itself on an OpenGL ES 3.0
   context (Android's path) and requires the same pixels for the plain frame,
-  `fsr` and `sharpen` (skipped without ES contexts and on Windows).
+  and all four chains (skipped without ES contexts and on Windows).
 - `gl_post_aa_test`: FXAA on the pipeline. Its output is byte-identical to
   the former fixed pass.
 
