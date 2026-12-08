@@ -19070,7 +19070,6 @@ int ovl_window_scale_now(void) {
     return std::max(1, std::min(4, (w + 160) / 320));
 }
 int mh_session_enabled(int setting) {
-    if (!ovl_look_catalog_available(setting)) return 0;
     switch (setting) {
     case PSX_MENU_SESSION_WINDOW_SCALE: return sdl_window && s_window_fullscreen.mode == 0;
     case PSX_MENU_SESSION_VOLUME: return 1;
@@ -19085,7 +19084,7 @@ int mh_session_enabled(int setting) {
     case PSX_MENU_SESSION_SMOOTHING:
     case PSX_MENU_SESSION_TEXTURE_FILTERING:
     case PSX_MENU_SESSION_DITHERING:
-    case PSX_MENU_SESSION_POST_SHADER: return 1;
+    case PSX_MENU_SESSION_POST_SHADER: return ovl_look_catalog_available(setting) ? 1 : 0;
     }
     return 0;
 }
