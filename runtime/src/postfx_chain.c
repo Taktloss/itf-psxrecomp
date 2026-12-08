@@ -98,11 +98,201 @@ static const char BLOOM_COMPOSITE_FS[] =
     "  o = vec4(clamp(textureLod(u_bloom, v_uv, 0.0).rgb * u_strength, 0.0, 1.0), 0.0);\n"
     "}\n";
 
+/* AMD FidelityFX Super Resolution 1.0 (EASU + RCAS), ported from ffx_fsr1.h
+ * to .pfx pass bodies.
+ *
+ * Source: https://github.com/GPUOpen-Effects/FidelityFX-FSR
+ *
+ * Copyright (c) 2021 Advanced Micro Devices, Inc. All rights reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ * THE SOFTWARE.
+ */
+/* EASU (edge adaptive spatial upsampling): reads the game image at render
+ * resolution (input `game`) and writes this pass's size, the game rect in
+ * the window. 12 taps, texelFetch with clamping; works on GLSL 330 and ES 300. */
+static const char FSR_EASU_FS[] =
+    "vec3 easu_tap(ivec2 p, ivec2 lim) {\n"
+    "    return texelFetch(u_game, clamp(p, ivec2(0), lim), 0).rgb;\n"
+    "}\n"
+    "\n"
+    "// Luma times 2 (as FsrEasuCF: B/2 + R/2 + G).\n"
+    "float easu_luma(vec3 c) { return c.b * 0.5 + (c.r * 0.5 + c.g); }\n"
+    "\n"
+    "// Direction and edge length of one of the four bilinear quadrants (FsrEasuSetF).\n"
+    "void easu_set(inout vec2 dir, inout float len, float w,\n"
+    "              float lA, float lB, float lC, float lD, float lE) {\n"
+    "    float dc = lD - lC;\n"
+    "    float cb = lC - lB;\n"
+    "    float lenX = max(abs(dc), abs(cb));\n"
+    "    lenX = lenX > 0.0 ? 1.0 / lenX : 0.0;\n"
+    "    float dirX = lD - lB;\n"
+    "    dir.x += dirX * w;\n"
+    "    lenX = clamp(abs(dirX) * lenX, 0.0, 1.0);\n"
+    "    lenX *= lenX;\n"
+    "    len += lenX * w;\n"
+    "\n"
+    "    float ec = lE - lC;\n"
+    "    float ca = lC - lA;\n"
+    "    float lenY = max(abs(ec), abs(ca));\n"
+    "    lenY = lenY > 0.0 ? 1.0 / lenY : 0.0;\n"
+    "    float dirY = lE - lA;\n"
+    "    dir.y += dirY * w;\n"
+    "    lenY = clamp(abs(dirY) * lenY, 0.0, 1.0);\n"
+    "    lenY *= lenY;\n"
+    "    len += lenY * w;\n"
+    "}\n"
+    "\n"
+    "// One tap of the directional approximate Lanczos-2 kernel (FsrEasuTapF).\n"
+    "void easu_tap_w(inout vec3 aC, inout float aW, vec2 off, vec2 dir, vec2 len,\n"
+    "                float lob, float clp, vec3 c) {\n"
+    "    vec2 v;\n"
+    "    v.x = off.x * dir.x + off.y * dir.y;\n"
+    "    v.y = off.x * (-dir.y) + off.y * dir.x;\n"
+    "    v *= len;\n"
+    "    float d2 = min(v.x * v.x + v.y * v.y, clp);\n"
+    "    float wB = 2.0 / 5.0 * d2 - 1.0;\n"
+    "    float wA = lob * d2 - 1.0;\n"
+    "    wB *= wB;\n"
+    "    wA *= wA;\n"
+    "    wB = 25.0 / 16.0 * wB - (25.0 / 16.0 - 1.0);\n"
+    "    float w = wB * wA;\n"
+    "    aC += c * w;\n"
+    "    aW += w;\n"
+    "}\n"
+    "\n"
+    "void main() {\n"
+    "    ivec2 in_size = textureSize(u_game, 0);\n"
+    "    ivec2 lim = in_size - ivec2(1);\n"
+    "    vec2 out_px = vec2(ivec2(gl_FragCoord.xy) - u_org) + 0.5;\n"
+    "    vec2 pp = out_px * vec2(in_size) / u_size - 0.5;\n"
+    "    vec2 fp = floor(pp);\n"
+    "    pp -= fp;\n"
+    "    ivec2 f0 = ivec2(fp);\n"
+    "\n"
+    "    //     b c\n"
+    "    //   e f g h\n"
+    "    //   i j k l\n"
+    "    //     n o\n"
+    "    vec3 b = easu_tap(f0 + ivec2( 0, -1), lim);\n"
+    "    vec3 c = easu_tap(f0 + ivec2( 1, -1), lim);\n"
+    "    vec3 e = easu_tap(f0 + ivec2(-1,  0), lim);\n"
+    "    vec3 f = easu_tap(f0 + ivec2( 0,  0), lim);\n"
+    "    vec3 g = easu_tap(f0 + ivec2( 1,  0), lim);\n"
+    "    vec3 h = easu_tap(f0 + ivec2( 2,  0), lim);\n"
+    "    vec3 i = easu_tap(f0 + ivec2(-1,  1), lim);\n"
+    "    vec3 j = easu_tap(f0 + ivec2( 0,  1), lim);\n"
+    "    vec3 k = easu_tap(f0 + ivec2( 1,  1), lim);\n"
+    "    vec3 l = easu_tap(f0 + ivec2( 2,  1), lim);\n"
+    "    vec3 n = easu_tap(f0 + ivec2( 0,  2), lim);\n"
+    "    vec3 oo = easu_tap(f0 + ivec2( 1,  2), lim);\n"
+    "\n"
+    "    float bL = easu_luma(b), cL = easu_luma(c), eL = easu_luma(e), fL = easu_luma(f);\n"
+    "    float gL = easu_luma(g), hL = easu_luma(h), iL = easu_luma(i), jL = easu_luma(j);\n"
+    "    float kL = easu_luma(k), lL = easu_luma(l), nL = easu_luma(n), oL = easu_luma(oo);\n"
+    "\n"
+    "    vec2 dir = vec2(0.0);\n"
+    "    float len = 0.0;\n"
+    "    easu_set(dir, len, (1.0 - pp.x) * (1.0 - pp.y), bL, eL, fL, gL, jL);\n"
+    "    easu_set(dir, len, pp.x * (1.0 - pp.y),         cL, fL, gL, hL, kL);\n"
+    "    easu_set(dir, len, (1.0 - pp.x) * pp.y,         fL, iL, jL, kL, nL);\n"
+    "    easu_set(dir, len, pp.x * pp.y,                 gL, jL, kL, lL, oL);\n"
+    "\n"
+    "    // Normalise the direction; no direction means x.\n"
+    "    vec2 dir2 = dir * dir;\n"
+    "    float dirR = dir2.x + dir2.y;\n"
+    "    bool zro = dirR < 1.0 / 32768.0;\n"
+    "    dirR = zro ? 1.0 : inversesqrt(dirR);\n"
+    "    dir.x = zro ? 1.0 : dir.x;\n"
+    "    dir *= dirR;\n"
+    "\n"
+    "    // Edge length to 0..1, squared.\n"
+    "    len = len * 0.5;\n"
+    "    len *= len;\n"
+    "    // Stretch along the edge: 1 axis-aligned, sqrt(2) diagonal.\n"
+    "    float stretch = (dir.x * dir.x + dir.y * dir.y) / max(abs(dir.x), abs(dir.y));\n"
+    "    vec2 len2 = vec2(1.0 + (stretch - 1.0) * len, 1.0 - 0.5 * len);\n"
+    "    // Kernel window: 0.5 soft ... 0.21 sharp.\n"
+    "    float lob = 0.5 + ((1.0 / 4.0 - 0.04) - 0.5) * len;\n"
+    "    float clp = 1.0 / lob;\n"
+    "\n"
+    "    // Against ringing: clamp to the four nearest texels.\n"
+    "    vec3 min4 = min(min(f, g), min(j, k));\n"
+    "    vec3 max4 = max(max(f, g), max(j, k));\n"
+    "\n"
+    "    vec3 aC = vec3(0.0);\n"
+    "    float aW = 0.0;\n"
+    "    easu_tap_w(aC, aW, vec2( 0.0, -1.0) - pp, dir, len2, lob, clp, b);\n"
+    "    easu_tap_w(aC, aW, vec2( 1.0, -1.0) - pp, dir, len2, lob, clp, c);\n"
+    "    easu_tap_w(aC, aW, vec2(-1.0,  1.0) - pp, dir, len2, lob, clp, i);\n"
+    "    easu_tap_w(aC, aW, vec2( 0.0,  1.0) - pp, dir, len2, lob, clp, j);\n"
+    "    easu_tap_w(aC, aW, vec2( 0.0,  0.0) - pp, dir, len2, lob, clp, f);\n"
+    "    easu_tap_w(aC, aW, vec2(-1.0,  0.0) - pp, dir, len2, lob, clp, e);\n"
+    "    easu_tap_w(aC, aW, vec2( 1.0,  1.0) - pp, dir, len2, lob, clp, k);\n"
+    "    easu_tap_w(aC, aW, vec2( 2.0,  1.0) - pp, dir, len2, lob, clp, l);\n"
+    "    easu_tap_w(aC, aW, vec2( 2.0,  0.0) - pp, dir, len2, lob, clp, h);\n"
+    "    easu_tap_w(aC, aW, vec2( 1.0,  0.0) - pp, dir, len2, lob, clp, g);\n"
+    "    easu_tap_w(aC, aW, vec2( 1.0,  2.0) - pp, dir, len2, lob, clp, oo);\n"
+    "    easu_tap_w(aC, aW, vec2( 0.0,  2.0) - pp, dir, len2, lob, clp, n);\n"
+    "\n"
+    "    vec3 col = aW > 0.0 ? aC / aW : f;\n"
+    "    o = vec4(min(max4, max(min4, col)), 1.0);\n"
+    "}\n";
+/* RCAS (robust contrast adaptive sharpening): u_tex at this pass's size;
+ * u_sharp in stops, 0 = strongest, each +1 halves it. No denoise. */
+static const char FSR_RCAS_FS[] =
+    "uniform float u_sharp;\n"
+    "\n"
+    "// Limit of the negative lobe (FSR_RCAS_LIMIT).\n"
+    "const float RCAS_LIMIT = 0.25 - 1.0 / 16.0;\n"
+    "\n"
+    "void main() {\n"
+    "    ivec2 p = ivec2(gl_FragCoord.xy) - u_org;\n"
+    "    ivec2 lim = textureSize(u_tex, 0) - ivec2(1);\n"
+    "    //   b\n"
+    "    // d e f\n"
+    "    //   h\n"
+    "    vec3 b = texelFetch(u_tex, clamp(p + ivec2( 0, 1), ivec2(0), lim), 0).rgb;\n"
+    "    vec3 d = texelFetch(u_tex, clamp(p + ivec2(-1, 0), ivec2(0), lim), 0).rgb;\n"
+    "    vec3 e = texelFetch(u_tex, clamp(p,                ivec2(0), lim), 0).rgb;\n"
+    "    vec3 f = texelFetch(u_tex, clamp(p + ivec2( 1, 0), ivec2(0), lim), 0).rgb;\n"
+    "    vec3 h = texelFetch(u_tex, clamp(p + ivec2( 0,-1), ivec2(0), lim), 0).rgb;\n"
+    "\n"
+    "    vec3 mn4 = min(min(b, d), min(f, h));\n"
+    "    vec3 mx4 = max(max(b, d), max(f, h));\n"
+    "    // How much sharpening keeps the result inside [0,1]?\n"
+    "    vec3 hitMin = mn4 / max(4.0 * mx4, vec3(1.0 / 65536.0));\n"
+    "    vec3 hitMax = (1.0 - mx4) / min(4.0 * mn4 - 4.0, vec3(-1.0 / 65536.0));\n"
+    "    vec3 lobeRGB = max(-hitMin, hitMax);\n"
+    "    float lobe = max(-RCAS_LIMIT, min(max(lobeRGB.r, max(lobeRGB.g, lobeRGB.b)), 0.0))\n"
+    "                 * exp2(-u_sharp);\n"
+    "    float rcpL = 1.0 / (4.0 * lobe + 1.0);\n"
+    "    vec3 col = (lobe * (b + d + f + h) + e) * rcpL;\n"
+    "    o = vec4(clamp(col, 0.0, 1.0), 1.0);\n"
+    "}\n";
+
 static const struct { const char *name, *body; } k_shaders[] = {
     { "fxaa", FXAA_FS },
     { "bloom_bright", BLOOM_BRIGHT_FS },
     { "blur", BLUR_FS },
     { "bloom_composite", BLOOM_COMPOSITE_FS },
+    { "fsr_easu", FSR_EASU_FS },
+    { "fsr_rcas", FSR_RCAS_FS },
 };
 
 const char *pfx_builtin_shader(const char *name) {
@@ -145,6 +335,17 @@ static const char FXAA_PFX[] =
 static const char FXAA_HQ_PFX[] =
     "pfx 1\npass fxaa\n  shader builtin:fxaa\n  input u_tex source\n  uniform u_quality 1\n";
 
+/* FSR 1: EASU from the render-resolution game image to the window, then
+ * RCAS at 0.2 stops. Without an internal upscale (game already window-sized)
+ * EASU is a near copy and RCAS still sharpens. */
+static const char FSR_PFX[] =
+    "pfx 1\n"
+    "pass easu\n  shader builtin:fsr_easu\n  input u_game game\n  filter nearest\n"
+    "pass rcas\n  shader builtin:fsr_rcas\n  input u_tex easu\n  uniform u_sharp 0.2\n";
+/* Sharpen only: RCAS on the finished picture at 0.5 stops. */
+static const char SHARPEN_PFX[] =
+    "pfx 1\npass rcas\n  shader builtin:fsr_rcas\n  input u_tex source\n  uniform u_sharp 0.5\n";
+
 static char *pfx_builtin_only(const char *arg, void *user, char *err, int errlen) {
     (void)user;
     if (strncmp(arg, "builtin:", 8) == 0) {
@@ -160,7 +361,9 @@ static char *pfx_builtin_only(const char *arg, void *user, char *err, int errlen
 int pfx_chain_builtin(const char *name, PfxChain *out, char *err, int errlen) {
     const char *text = !strcmp(name, "bloom") ? BLOOM_PFX
                      : !strcmp(name, "fxaa") ? FXAA_PFX
-                     : !strcmp(name, "fxaa_hq") ? FXAA_HQ_PFX : NULL;
+                     : !strcmp(name, "fxaa_hq") ? FXAA_HQ_PFX
+                     : !strcmp(name, "fsr") ? FSR_PFX
+                     : !strcmp(name, "sharpen") ? SHARPEN_PFX : NULL;
     if (!text) { snprintf(err, (size_t)errlen, "unknown preset '%s'", name); return 0; }
     return pfx_chain_parse(text, name, pfx_builtin_only, NULL, out, err, errlen);
 }
@@ -240,6 +443,7 @@ int pfx_chain_parse(const char *text, const char *name, PfxShaderLoader load, vo
             else if (!strcmp(f, "mask")) { from = PFX_IN_MASK; out->uses_mask = 1; }
             else if (!strcmp(f, "depth")) { from = PFX_IN_DEPTH; out->uses_depth = 1; }
             else if (!strcmp(f, "history")) from = PFX_IN_HISTORY;
+            else if (!strcmp(f, "game")) { from = PFX_IN_GAME; out->uses_game = 1; }
             else if (!strcmp(f, "previous")) {
                 if (self == 0) { pfx_chain_free(out); return pfx_fail(err, errlen, line, "the first pass has no previous"); }
                 from = self - 1;

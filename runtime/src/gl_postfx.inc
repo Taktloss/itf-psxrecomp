@@ -96,6 +96,20 @@ static GLuint s_depth_tex = 0, s_depth_fbo = 0, s_depth_map_prog = 0;
 static GLint  s_dmap_uUv = -1, s_dmap_uS = -1, s_dmap_uSrc = -1, s_dmap_uDst = -1;
 static int    s_depth_w = 0, s_depth_h = 0, s_depth_ok = 0;
 static int    s_pfx_depth_on = 0;          /* a loaded chain reads `depth` */
+/* `game`: the presented image at its render resolution (native x internal
+ * scale), before it is scaled to the window, drawn by the present shader into
+ * its own target (pfx_game_build, gpu_gl_renderer.c). Upscalers such as FSR 1
+ * EASU read it. The present records its source (postfx_note_game) only while
+ * a loaded chain reads it. */
+static int    s_pfx_game_on = 0;
+static GLuint s_game_tex = 0, s_game_fbo = 0;
+static int    s_game_w = 0, s_game_h = 0;
+static int    s_game_valid = 0;
+static GLuint s_game_src_tex = 0;
+static float  s_game_src_tw = 0.0f, s_game_src_th = 0.0f;
+static int    s_game_src_x = 0, s_game_src_y = 0, s_game_src_w = 0, s_game_src_h = 0;
+static int    s_game_src_scale = 1;
+static int pfx_game_build(void);
 /* Live values for preset `uniform` lines, set by the title from game state
  * (psx_host_set_post_uniform, host_overlay.h): a live value replaces the
  * preset default of the same name in every pass that declares it. */
@@ -176,8 +190,11 @@ static void pfx_mask_wanted_update(void) {
         else if (s_pfx[i].loaded && s_pfx[i].chain.uses_mask) want = 1;
     }
     s_pfx_depth_on = 0;
-    for (int i = 0; i < PFX_NSTAGES; i++)
+    s_pfx_game_on = 0;
+    for (int i = 0; i < PFX_NSTAGES; i++) {
         if (pfx_stage_on(i) && s_pfx[i].loaded && s_pfx[i].chain.uses_depth) s_pfx_depth_on = 1;
+        if (pfx_stage_on(i) && s_pfx[i].loaded && s_pfx[i].chain.uses_game) s_pfx_game_on = 1;
+    }
     if (want != s_bcls_on) { s_bcls_on = want; pgxp_render_wanted_update(); }
 }
 
@@ -189,7 +206,11 @@ static int pfx_stage_load(int i) {
     if (st->loaded) return 1;
     char err[256] = "";
     int ok;
-    if (i == PFX_STAGE_USER) ok = pfx_chain_load_file(s_pfx_user_path, &st->chain, err, sizeof err);
+    /* [video] post_shader = "builtin:<preset>" names a built-in chain
+     * (fsr, sharpen, ...); anything else is a .pfx file. */
+    if (i == PFX_STAGE_USER && !strncmp(s_pfx_user_path, "builtin:", 8))
+        ok = pfx_chain_builtin(s_pfx_user_path + 8, &st->chain, err, sizeof err);
+    else if (i == PFX_STAGE_USER) ok = pfx_chain_load_file(s_pfx_user_path, &st->chain, err, sizeof err);
     else ok = pfx_chain_builtin(i == PFX_STAGE_BLOOM ? "bloom" : i == PFX_STAGE_AA ? "fxaa" : "fxaa_hq",
                                 &st->chain, err, sizeof err);
     if (!ok) {
@@ -285,6 +306,17 @@ static void postfx_note_source(GLuint fbo, GLuint tex, float tex_w, float tex_h,
     pfx_rect_px(tex, tex_w, tex_h, x, y, w, h, s_mask_src, &s_mask_src_tw, &s_mask_src_th);
     s_mask_src_fbo = fbo;
     s_mask_src_valid = 1;
+}
+
+/* The presented source for `game`, as present_target_quad takes it. */
+static void postfx_note_game(GLuint tex, float tex_w, float tex_h,
+                             int x, int y, int w, int h, int scale) {
+    s_game_valid = 0;
+    if (!s_pfx_game_on || !tex || w <= 0 || h <= 0) return;
+    s_game_src_tex = tex; s_game_src_tw = tex_w; s_game_src_th = tex_h;
+    s_game_src_x = x; s_game_src_y = y; s_game_src_w = w; s_game_src_h = h;
+    s_game_src_scale = scale > 0 ? scale : 1;
+    s_game_valid = 1;
 }
 
 static void pfx_tex_alloc(GLuint *t, int w, int h, int fmt, int nearest) {
@@ -550,6 +582,7 @@ static int pfx_stage_run(PfxStage *st, int generated, int lx, int ly, int lw, in
                            : from == PFX_IN_SOURCE_DOWN ? st->dtex[i]
                            : from == PFX_IN_MASK ? s_mask_tex
                            : from == PFX_IN_DEPTH ? s_depth_tex
+                           : from == PFX_IN_GAME ? s_game_tex
                            : from == PFX_IN_HISTORY ? st->htex[i] : st->tex[from];
             p_glActiveTexture(PSXGL_TEXTURE0 + (GLenum)k);
             glBindTexture(GL_TEXTURE_2D, t);
@@ -645,7 +678,7 @@ static void postfx_present(int fresh, int with_aa, int lx, int ly, int lw, int l
     PfxGlState saved;
     pfx_state_save(&saved);
     glDisable(GL_BLEND); glDisable(GL_DEPTH_TEST); glDisable(GL_SCISSOR_TEST); glDisable(GL_STENCIL_TEST);
-    int mask_done = 0, mask_ok = 0, depth_done = 0, depth_ok = 0;
+    int mask_done = 0, mask_ok = 0, depth_done = 0, depth_ok = 0, game_done = 0, game_ok = 0;
     for (int i = 0; i < PFX_NSTAGES; i++) {
         if (!pfx_stage_on(i)) continue;
         if ((i == PFX_STAGE_AA || i == PFX_STAGE_HQ) && !with_aa) continue;
@@ -658,6 +691,10 @@ static void postfx_present(int fresh, int with_aa, int lx, int ly, int lw, int l
         if (st->chain.uses_depth) {
             if (!depth_done) { depth_ok = pfx_depth_build(src_fresh, lw, lh); depth_done = 1; }
             if (!depth_ok) continue;                 /* no depth yet */
+        }
+        if (st->chain.uses_game) {
+            if (!game_done) { game_ok = pfx_game_build(); game_done = 1; }
+            if (!game_ok) continue;                  /* no rendered source this present */
         }
         if (i == PFX_STAGE_BLOOM) {
             const float k = s_bloom;
@@ -695,7 +732,7 @@ static void postfx_present(int fresh, int with_aa, int lx, int ly, int lw, int l
         if (i == PFX_STAGE_BLOOM) s_bloom_passes++;
         if (i == PFX_STAGE_AA || i == PFX_STAGE_HQ) s_paa_passes++;
     }
-    s_mask_src_valid = 0; s_mask_ctr_valid = 0;
+    s_mask_src_valid = 0; s_mask_ctr_valid = 0; s_game_valid = 0;
     pfx_state_restore(&saved);
 }
 

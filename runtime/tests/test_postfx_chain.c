@@ -37,6 +37,12 @@ int main(void) {
     pfx_chain_free(&c);
     check(pfx_chain_builtin("fxaa_hq", &c, err, sizeof err) && c.pass[0].u[0].v[0] == 1.0f, "fxaa_hq preset");
     pfx_chain_free(&c);
+    check(pfx_chain_builtin("fsr", &c, err, sizeof err) && c.npasses == 2 && c.uses_game &&
+          c.pass[0].in[0].from == PFX_IN_GAME && c.pass[1].in[0].from == 0, "fsr preset: EASU on game, RCAS on it");
+    pfx_chain_free(&c);
+    check(pfx_chain_builtin("sharpen", &c, err, sizeof err) && c.npasses == 1 && !c.uses_game &&
+          c.pass[0].in[0].from == PFX_IN_SOURCE, "sharpen preset: RCAS on source");
+    pfx_chain_free(&c);
     check(!pfx_chain_builtin("nope", &c, err, sizeof err), "unknown preset refused");
 
     check(parse("pfx 1\n# c\npass a\n shader builtin:blur\n input t source\n scale 0.5\n filter nearest\n"

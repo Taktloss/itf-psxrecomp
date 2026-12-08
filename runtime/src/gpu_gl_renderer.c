@@ -1635,6 +1635,9 @@ static void hold_invalidate(void) {
     s_hold_image.w = s_hold_image.h = 0;
 }
 
+/* Where present_target_quad draws: the window (0), or the `game` post-effect
+ * input's target while pfx_game_build runs. */
+static GLuint s_present_dst_fbo = 0;
 /* Defined after present_target_quad / letterbox helpers. */
 static void present_target_quad(GLuint tex, float tex_w, float tex_h,
                                 int x, int y, int w, int h, int linear,
@@ -10197,7 +10200,7 @@ static void present_target_quad(GLuint tex, float tex_w, float tex_h,
         float ry = (float)(h * src_scale) / (float)lh;
         area = (rx > PRESENT_AREA_MIN_RATIO || ry > PRESENT_AREA_MIN_RATIO);
     }
-    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
+    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, s_present_dst_fbo);
     glViewport(lx, ly, lw, lh);
     p_glActiveTexture(PSXGL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, tex);
@@ -10262,6 +10265,28 @@ static void present_target_quad(GLuint tex, float tex_w, float tex_h,
     p_glBindVertexArray(0);
     if (q5 && s_present_uQ5 >= 0) p_glUniform1i(s_present_uQ5, 0);
     p_glUseProgram(0);
+}
+
+/* The `game` post-effect input (gl_postfx.inc): the source the present just
+ * drew, drawn again by the same present shader (decode, 5-bit display, gamma)
+ * into a target at its render resolution, nearest, unscaled. */
+static int pfx_game_build(void) {
+    if (!s_game_valid || !s_game_src_tex) return 0;
+    const int w = s_game_src_w * s_game_src_scale;
+    const int h = s_game_src_h * s_game_src_scale;
+    if (w <= 0 || h <= 0 || w > 16384 || h > 16384) return 0;
+    if (!s_game_tex || s_game_w != w || s_game_h != h) {
+        pfx_tex_alloc(&s_game_tex, w, h, PFX_FMT_RGBA8, 1);
+        pfx_fbo_attach(&s_game_fbo, s_game_tex);
+        s_game_w = w; s_game_h = h;
+    }
+    s_present_dst_fbo = s_game_fbo;
+    s_present_q5_req = present_q5();
+    present_target_quad(s_game_src_tex, s_game_src_tw, s_game_src_th,
+                        s_game_src_x, s_game_src_y, s_game_src_w, s_game_src_h,
+                        0, 0, 0, w, h, 1, 1, s_game_src_scale);
+    s_present_dst_fbo = 0;
+    return 1;
 }
 
 /* Bezel art: a still image behind the frame, filling whatever the letterbox or
@@ -10473,6 +10498,7 @@ static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
         present_target_quad(src_tex, tw, th,
                             src_x, src_y, w, h, linear, lx, ly, lw, lh, 1, 1, src_scale);
         postfx_note_source(src_fbo, src_tex, tw, th, src_x, src_y, w, h);
+        postfx_note_game(src_tex, tw, th, src_x, src_y, w, h, src_scale);
     }
     pres_record(geometry?GL_PRES_GEOMETRY:GL_PRES_VRAM, disp_x, disp_y, w, h, lx, ly, lw, lh);
     gpu_timeline_note(GTL_PRESENT, geometry?GTL_PATH_GEOMETRY:GTL_PATH_VRAM_FBO,
@@ -10643,6 +10669,8 @@ static int present_wide_fbo_impl(int disp_x, int disp_y, int disp_h, int linear)
                         0, disp_y, g_wide_w, disp_h, linear, lx, ly, lw, lh, 1, 1, s_out_scale);
     postfx_note_source(fbo, tex, (float)g_wide_w * wext, (float)VRAM_H * wext,
                       0, disp_y, g_wide_w, disp_h);
+    postfx_note_game(tex, (float)g_wide_w * wext, (float)VRAM_H * wext,
+                     0, disp_y, g_wide_w, disp_h, s_out_scale);
     if (!s_hiw && wide_center_is_canonical() && g_wide_w > 2 * g_wide_off)
         postfx_note_center(s_hr_fbo, s_hr_tex, present_alloc_extent(VRAM_W, s_hr_scale),
                            present_alloc_extent(VRAM_H, s_hr_scale), disp_x, disp_y,
