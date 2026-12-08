@@ -18883,7 +18883,7 @@ std::atomic<int> g_ovl_restart_cold{0};
  * live; CRT filter and PGXP at the menu's quick restart. A row answers its
  * posted value until the session ends, so a change that waits for the restart
  * does not jump back. */
-struct OvlLookRow { const char* id; const char* const* values; int n; bool live; };
+struct OvlLookRow { int setting; const char* id; const char* const* values; int n; bool live; };
 const char* const kOvlIres[] = {"1x", "2x", "3x", "4x", "5x", "6x", "8x"};
 const char* const kOvlBool[] = {"false", "true"};
 const char* const kOvlCrt[] = {"raw", "crt"};
@@ -18892,28 +18892,35 @@ const char* const kOvlSmooth[] = {"default", "true", "false"};
 const char* const kOvlTexture[] = {"default", "nearest", "bilinear", "xbr"};
 const char* const kOvlAa[] = {"off", "fxaa", "fxaa_hq"};
 const char* const kOvlDither[] = {"off", "on", "fine"};
+/* "" is an explicit off (no chain), not the title's default. */
+const char* const kOvlPost[] = {"", "builtin:fsr", "builtin:sharpen"};
+/* The highest look row (the session settings are not contiguous: 13 is
+ * unused), for the per-row state arrays. */
+constexpr int kOvlLookLast = PSX_MENU_SESSION_POST_SHADER;
 const OvlLookRow* ovl_look_row(int setting) {
     static const OvlLookRow rows[] = {
-        {"video.internal_resolution", kOvlIres, 7, true},
-        {"video.perspective_texturing", kOvlBool, 2, false},  /* PGXP, see ovl_look_save */
-        {"video.crt_filter", kOvlCrt, 2, false},
-        {"video.antialiasing_mode", kOvlAa, 3, true},
-        {"video.scanlines", kOvlBool, 2, true},
-        {"video.antialiasing", kOvlSmooth, 3, true},
-        {"video.texture_filtering", kOvlTexture, 4, true},
-        {"video.dithering", kOvlDither, 3, true},
+        {PSX_MENU_SESSION_INTERNAL_RESOLUTION, "video.internal_resolution", kOvlIres, 7, true},
+        /* PGXP, see ovl_look_save */
+        {PSX_MENU_SESSION_PGXP, "video.perspective_texturing", kOvlBool, 2, false},
+        {PSX_MENU_SESSION_CRT_FILTER, "video.crt_filter", kOvlCrt, 2, false},
+        {PSX_MENU_SESSION_ANTIALIASING, "video.antialiasing_mode", kOvlAa, 3, true},
+        {PSX_MENU_SESSION_SCANLINES, "video.scanlines", kOvlBool, 2, true},
+        {PSX_MENU_SESSION_SMOOTHING, "video.antialiasing", kOvlSmooth, 3, true},
+        {PSX_MENU_SESSION_TEXTURE_FILTERING, "video.texture_filtering", kOvlTexture, 4, true},
+        {PSX_MENU_SESSION_DITHERING, "video.dithering", kOvlDither, 3, true},
+        {PSX_MENU_SESSION_POST_SHADER, "video.post_shader", kOvlPost, 3, true},
     };
-    if (setting < PSX_MENU_SESSION_INTERNAL_RESOLUTION || setting > PSX_MENU_SESSION_DITHERING)
-        return nullptr;
-    return &rows[setting - PSX_MENU_SESSION_INTERNAL_RESOLUTION];
+    for (const auto& row : rows)
+        if (row.setting == setting) return &row;
+    return nullptr;
 }
 /* Every row is a player setting, so every row is offered. */
 bool ovl_look_catalog_available(int setting) { return ovl_look_row(setting) != nullptr; }
-std::atomic<int> g_ovl_look_posted[PSX_MENU_SESSION_DITHERING + 1];
-std::atomic<int> g_ovl_look_pending[PSX_MENU_SESSION_DITHERING + 1];
+std::atomic<int> g_ovl_look_posted[kOvlLookLast + 1];
+std::atomic<int> g_ovl_look_pending[kOvlLookLast + 1];
 /* The session's values, published by the main thread (ovl_look_service); the
  * provider may read rows on its draw thread. */
-std::atomic<int> g_ovl_look_now[PSX_MENU_SESSION_DITHERING + 1];
+std::atomic<int> g_ovl_look_now[kOvlLookLast + 1];
 std::atomic<bool> g_ovl_look_posted_init{false};
 void ovl_look_posted_reset(void) {
     for (auto& v : g_ovl_look_posted) v = -1;
@@ -18948,6 +18955,10 @@ int ovl_look_current(int setting, const PsxHostEnhRequests& req) {
         }
         return 0;
     case PSX_MENU_SESSION_DITHERING: return gl_renderer_dithering();
+    case PSX_MENU_SESSION_POST_SHADER:
+        for (int i = 1; i < 3; ++i)
+            if (g_video_post_shader == kOvlPost[i]) return i;
+        return 0;
     }
     return 0;
 }
@@ -18992,14 +19003,14 @@ void ovl_look_save(PSXRecompV4::UserSettings& us, int setting, int value) {
 void ovl_look_publish(void) {
     static PsxHostEnhRequests req;  /* main thread only; 4 KiB shader path */
     psx_host_enh_requests(&req);
-    for (int s = 0; s <= PSX_MENU_SESSION_DITHERING; ++s)
+    for (int s = 0; s <= kOvlLookLast; ++s)
         if (ovl_look_row(s)) g_ovl_look_now[s] = ovl_look_current(s, req);
 }
 void ovl_look_service(void) {
     if (!g_ovl_look_posted_init) return;
-    int pending[PSX_MENU_SESSION_DITHERING + 1];
+    int pending[kOvlLookLast + 1];
     bool any = false;
-    for (int s = 0; s <= PSX_MENU_SESSION_DITHERING; ++s) {
+    for (int s = 0; s <= kOvlLookLast; ++s) {
         pending[s] = g_ovl_look_pending[s].exchange(-1);
         if (pending[s] >= 0 && ovl_look_row(s)) any = true;
     }
@@ -19013,7 +19024,7 @@ void ovl_look_service(void) {
         } catch (...) {
         }
     }
-    for (int s = 0; s <= PSX_MENU_SESSION_DITHERING; ++s)
+    for (int s = 0; s <= kOvlLookLast; ++s)
         if (pending[s] >= 0 && ovl_look_row(s)) ovl_look_save(us, s, pending[s]);
     if (loaded) (void)PSXRecompV4::save_user_settings(g_overlay_settings_path, us);
     /* The player's settings as saved now; this session's requests follow
@@ -19039,6 +19050,9 @@ void ovl_look_service(void) {
     gl_renderer_set_dithering(g_video_dithering);
     gr_set_texture_filter(session_texture_filter(g_mod_texfilter));
     psx_video_set_scanlines(g_video_scanlines ? 1 : 0, g_video_scanline_strength);
+    /* Setting the chain reloads it, so only when its row changed. */
+    if (pending[PSX_MENU_SESSION_POST_SHADER] >= 0)
+        gl_renderer_set_post_shader(g_video_post_shader.c_str());
     /* Internal resolution: the live video path (it saves the same key). */
     const int ir = pending[PSX_MENU_SESSION_INTERNAL_RESOLUTION];
     if (ir >= 0) {
@@ -19070,7 +19084,8 @@ int mh_session_enabled(int setting) {
     case PSX_MENU_SESSION_SCANLINES:
     case PSX_MENU_SESSION_SMOOTHING:
     case PSX_MENU_SESSION_TEXTURE_FILTERING:
-    case PSX_MENU_SESSION_DITHERING: return 1;
+    case PSX_MENU_SESSION_DITHERING:
+    case PSX_MENU_SESSION_POST_SHADER: return 1;
     }
     return 0;
 }
@@ -19093,8 +19108,7 @@ int mh_session_get(int setting, int* out) {
         return 1;
     }
     }
-    if (setting >= PSX_MENU_SESSION_INTERNAL_RESOLUTION && setting <= PSX_MENU_SESSION_DITHERING)
-        return ovl_look_get(setting, out);
+    if (ovl_look_row(setting)) return ovl_look_get(setting, out);
     return 0;
 }
 int mh_session_set(int setting, int value) {
@@ -19121,8 +19135,7 @@ int mh_session_set(int setting, int value) {
         g_ovl_restart_cold = 1;
         return 1;
     }
-    if (setting >= PSX_MENU_SESSION_INTERNAL_RESOLUTION && setting <= PSX_MENU_SESSION_DITHERING)
-        return ovl_look_set(setting, value);
+    if (ovl_look_row(setting)) return ovl_look_set(setting, value);
     return 0;
 }
 /* Main thread: apply what the menu posted. The launcher reads the window

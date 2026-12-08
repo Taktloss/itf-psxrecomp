@@ -55,6 +55,10 @@ enum { PSX_MENU_SESSION_RESTART_GAME = 5,
        PSX_MENU_SESSION_SMOOTHING = 11,           /* 0 game, 1 smooth, 2 sharp */
        PSX_MENU_SESSION_TEXTURE_FILTERING = 12,   /* 0 game, 1 nearest, 2 bilinear, 3 xBR */
        PSX_MENU_SESSION_DITHERING = 14 };         /* 0 off, 1 console, 2 fine */
+/* Upscaling / sharpening ([video] post_shader): 0 off, 1 FSR 1 (EASU + RCAS),
+ * 2 sharpen (RCAS); live. A custom .pfx chain reads as 0 here. */
+#define PSX_MENU_HOST_HAS_POST_SHADER_ROW 1
+enum { PSX_MENU_SESSION_POST_SHADER = 15 };
 #define PSX_MENU_SESSION_AT_RESTART 2
 
 /* request_exit */
